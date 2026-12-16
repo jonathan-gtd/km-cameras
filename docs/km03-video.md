@@ -16,7 +16,8 @@ SSH, sans toucher à la flash). Ce script :
    flux, puis pendant tout le réveil), état (batterie lue par `kmbat`), caméra Frigate allumée ;
 5. lance `kmimp -r rtsp://192.168.2.2:8554/km03 -t <durée>` ;
 6. à la fin du flux : état publié, caméra Frigate éteinte ; en mode maintenance, attend qu'il soit
-   coupé ; puis arrête `kmhi` : la puce coupe l'alimentation, la caméra redort.
+   coupé ; puis ordre de veille à la puce (`kill -USR1` sur `kmhi`, commande `03`) : la caméra s'éteint et
+   redort. Sans cet ordre, la puce la rallume ~30 s plus tard, en boucle (`km03-keepalive.md`).
 
 Fichiers dans `/home/cfg/km/` : `arret` (présent : `local.sh` ne fait rien, l'appli d'origine reste),
 `duree` (secondes de flux, 60 par défaut), `url`, `maint` (présent : reste allumée après le flux),

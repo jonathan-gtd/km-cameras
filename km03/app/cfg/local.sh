@@ -1,7 +1,7 @@
 #!/bin/sh
 # /home/cfg/km/local.sh (jffs2 de km03, lancé par /app/km/start à chaque démarrage) : remplace l'appli
 # d'origine (ppsapp) par nos programmes, le temps d'un flux vers go2rtc/Frigate, puis laisse la puce
-# Wi-Fi couper l'alimentation.
+# Wi-Fi couper l'alimentation (ordre de veille).
 #   kmhi -d   battement vers la puce (sans lui, coupure en ~10 s), chien de garde
 #   kmimp -r  capture (sc3338, H.264) publiée en RTSP
 #   kmbat     jauge de batterie CW2015 (I2C)
@@ -98,7 +98,12 @@ log "fin du flux ($?)"
 # mode maintenance : reste allumée (SSH, tunnel) tant que le fichier « maint » est là
 while [ -e $C/maint ]; do sleep 5; done
 
-log "coupure"
+log "veille"
 [ -n "$S" ] && kill $S 2>/dev/null
 for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = kmpub ] && kill ${p#/proc/}; done
+sync
+# ordre de veille à la puce (commande 03, comme ppsapp) : sans lui, une coupure par simple arrêt du
+# battement est prise pour une panne et la puce rallume le SoC ~30 s plus tard, en boucle
+kill -USR1 $H
+sleep 5
 kill $H

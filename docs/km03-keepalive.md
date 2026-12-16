@@ -41,8 +41,8 @@ Exemples :
 
 Une trame vide `e6 a2 b1 d0 d1 e6 00 00 00 9d` (maintien sans uuid) arrive juste après la connexion,
 puis toutes les 30 s tant que la caméra ne s'est pas présentée. Elle doit être accusée : sans accusé, la
-puce ferme la liaison après trois maintiens, se reconnecte et rallume le T31 (relevé le 16/12/2026 :
-km03 rallumée toutes les 2 à 3 minutes, ce qui vide la batterie). Le serveur Meari n'en reçoit pas
+puce ferme la liaison après trois maintiens et se reconnecte, et kmcloud ne la connaît plus (réveil
+impossible). Le serveur Meari n'en reçoit pas
 dans les captures avec `ppsapp` (hypothèse non vérifiée : `ppsapp` redonne l'uuid à la puce avant chaque
 veille ; sans lui, la puce finit par n'envoyer que des maintiens vides). kmcloud 2.4.1 les accuse et reconnaît la puce à son adresse
 (`--meari-adresse=<uuid>=192.168.2.37`).
@@ -92,9 +92,12 @@ pas de son côté une fois `ppsapp` arrêté. `kmhi -d -w` (démon) le fait. Il 
 Commande `03`, données `{param u32, 0, plan_diff u32}`. `ppsapp` l'envoie avec `param = 1` après
 `sync`, `pps_sd_deinit` et l'arrêt du flux, puis attend 10 s (appel à `0x42b6b4` dans ppsapp).
 `kill -USR1` sur `kmhi -d` l'envoie avec `{1, 0, 0}` : la caméra s'éteint dans la seconde et kmcloud la
-voit en veille (`etat 3`). Effet de `plan_diff = 0` sur les réveils suivants non établi. En pratique,
-arrêter le battement suffit : la puce coupe l'alimentation et les réveils suivants marchent (c'est ce que
-fait `local.sh`, voir `km03-video.md`).
+voit en veille (`etat 3`) ; le réveil par kmcloud marche ensuite (vérifié le 16/12/2026, réveil en 2 s).
+
+**L'ordre de veille est indispensable.** Arrêter seulement le battement coupe bien l'alimentation, mais
+la puce prend cela pour une panne et rallume le T31 une trentaine de secondes plus tard : relevé le
+16/12/2026, km03 rallumée toutes les 100 s (60 s de flux à chaque fois), sans aucune demande de
+kmcloud. Avec l'ordre de veille en fin de `local.sh`, plus aucun réveil spontané.
 
 ## À trouver
 
