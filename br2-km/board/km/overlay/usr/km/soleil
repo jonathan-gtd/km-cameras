@@ -1,7 +1,7 @@
 #!/bin/sh
 # Éveil continu au soleil, décidé par la caméra (relevé de batterie, toutes les 5 min, réveil) :
-# entrée quand l'option est active, la batterie ≥ BAT_EVEIL %, qu'elle charge (USB ou en charge /
-# chargée) et que le soleil est à ≥ SOLEIL_EVEIL degrés ; sortie sous BAT_VEILLE % ou SOLEIL_VEILLE
+# entrée quand l'option est active, la batterie ≥ BAT_EVEIL % (en charge ou non) et le soleil à
+# ≥ SOLEIL_EVEIL degrés ; sortie sous BAT_VEILLE % ou SOLEIL_VEILLE
 # degrés, en mode économie, ou si l'option est coupée. Pendant l'éveil continu : flux sans fin vers
 # go2rtc, pas de durée d'éveil maximale. Règle aussi le prochain réveil programmé (REVEIL_JOUR de
 # jour si l'option est active, REVEIL_NUIT sinon).
@@ -53,11 +53,10 @@ if [ "$ACTIF" = 1 ] && [ -n "$V" ]; then
 fi
 NOUVEAU=0
 if [ "$SOLEIL_ACTIF" = 1 ] && [ "$(cat $R/eco 2>/dev/null)" != 1 ] && [ -n "$PCT" ] && [ -n "$ELEV" ]; then
-  NOUVEAU=$(awk -v a="$ACTIF" -v p="$PCT" -v pc="$PCTC" -v e="$ELEV" -v u="$USB" -v c="$CHASTA" \
+  NOUVEAU=$(awk -v a="$ACTIF" -v p="$PCT" -v pc="$PCTC" -v e="$ELEV" \
     -v be="$BAT_EVEIL" -v bv="$BAT_VEILLE" -v se="$SOLEIL_EVEIL" -v sv="$SOLEIL_VEILLE" 'BEGIN {
-      charge = (u == 1 || c == 1 || c == 4 || c == 5)
       if (a == 1) print (pc + 0 >= bv + 0 && e + 0 >= sv + 0) ? 1 : 0
-      else print (p + 0 >= be + 0 && e + 0 >= se + 0 && charge) ? 1 : 0 }')
+      else print (p + 0 >= be + 0 && e + 0 >= se + 0) ? 1 : 0 }')
 fi
 if [ "$NOUVEAU" != "$ACTIF" ]; then
   if [ "$NOUVEAU" = 1 ]; then

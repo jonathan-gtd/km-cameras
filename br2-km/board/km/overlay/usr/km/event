@@ -81,7 +81,7 @@ if [ "$EV" = net ]; then
     kill $p 2>/dev/null; wait $p 2>/dev/null
     [ -s $f ]
   }
-  if [ ! -e /etc/jffs2/km_ha12 ] || ! sonde_ha; then
+  if [ ! -e /etc/jffs2/km_ha13 ] || ! sonde_ha; then
     echo "event : découverte Home Assistant publiée" >&2
     D='"device":{"identifiers":["'$TOPIC'"],"name":"Caméra '$TOPIC'","manufacturer":"Anyka","model":"KM01, firmware maison"}'
     H=homeassistant
@@ -93,7 +93,9 @@ if [ "$EV" = net ]; then
     ha $H/button/${TOPIC}_photo_btn/config '{"name":"Prendre une photo","unique_id":"'$TOPIC'_snap","command_topic":"'$TOPIC'/snap/set","payload_press":"snap","retain":true,"icon":"mdi:camera",'"$D"'}' -r &&
     ha $H/switch/${TOPIC}_live/config '' -r &&
     ha $H/binary_sensor/${TOPIC}_flux/config '{"name":"Flux vidéo","unique_id":"'$TOPIC'_flux","state_topic":"'$TOPIC'/flux","icon":"mdi:video-wireless",'"$D"'}' -r &&
-    ha $H/button/${TOPIC}_sirene/config '{"name":"Sirène","unique_id":"'$TOPIC'_sirene","command_topic":"'$TOPIC'/sirene/set","payload_press":"5","retain":true,"icon":"mdi:bullhorn",'"$D"'}' -r &&
+    ha $H/button/${TOPIC}_sirene/config '{"name":"Sirène","unique_id":"'$TOPIC'_sirene","command_topic":"'$TOPIC'/sirene/set","payload_press":"duree","retain":true,"icon":"mdi:bullhorn",'"$D"'}' -r &&
+    ha $H/number/${TOPIC}_sirene_duree/config '{"name":"Durée de la sirène","unique_id":"'$TOPIC'_sirene_duree","command_topic":"'$TOPIC'/sirene_duree/set","state_topic":"'$TOPIC'/sirene_duree","min":1,"max":120,"step":1,"unit_of_measurement":"s","mode":"box","retain":true,"entity_category":"config","icon":"mdi:timer-outline",'"$D"'}' -r &&
+    ha $H/event/${TOPIC}_bouton/config '{"name":"Bouton","unique_id":"'$TOPIC'_bouton","state_topic":"'$TOPIC'/bouton","event_types":["appui","reset"],"device_class":"button","icon":"mdi:gesture-tap-button",'"$D"'}' -r &&
     ha $H/switch/${TOPIC}_maint/config '{"name":"Mode maintenance","unique_id":"'$TOPIC'_maint","command_topic":"'$TOPIC'/maint/set","state_topic":"'$TOPIC'/maint","retain":true,"entity_category":"config","icon":"mdi:wrench-clock",'"$D"'}' -r &&
     ha $H/switch/${TOPIC}_pir_en/config '{"name":"Détection PIR","unique_id":"'$TOPIC'_pir_en","command_topic":"'$TOPIC'/pir_en/set","state_topic":"'$TOPIC'/pir_en","retain":true,"entity_category":"config","icon":"mdi:motion-sensor",'"$D"'}' -r &&
     ha $H/select/${TOPIC}_pir_sens/config '{"name":"Sensibilité PIR","unique_id":"'$TOPIC'_pir_sens","command_topic":"'$TOPIC'/pir_sens/set","state_topic":"'$TOPIC'/pir_sens","options":["tres_basse","basse","moyenne","haute","tres_haute"],"retain":true,"entity_category":"config","icon":"mdi:tune-vertical",'"$D"'}' -r &&
@@ -138,7 +140,7 @@ FIN
     ha $H/sensor/${TOPIC}_sd_libre/config '{"name":"Carte SD","unique_id":"'$TOPIC'_sd_libre","state_topic":"'$TOPIC'/sd_libre","unit_of_measurement":"Mo","entity_category":"diagnostic","icon":"mdi:micro-sd",'"$D"'}' -r &&
     kmpub -l -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-$EV" -q 1 -r < $L &&
     /usr/km/presets ha &&
-    touch /etc/jffs2/km_ha12 && rm -f /etc/jffs2/km_ha[1-9] /etc/jffs2/km_ha1[01]
+    touch /etc/jffs2/km_ha13 && rm -f /etc/jffs2/km_ha[1-9] /etc/jffs2/km_ha1[012]
   fi
   /usr/km/etat
   # Micro : pilote ak_pcm chargé seulement une fois le réseau établi (jamais pendant l'initialisation
@@ -171,6 +173,11 @@ for kv in $ARGS; do
   JSON="$JSON,\"$k\":$v"
 done
 JSON="$JSON}"
+# bouton de la caméra : entité « Bouton » de HA (événement, non retenu ; même sujet que km03)
+case "$EV" in
+  key) pub "$TOPIC/bouton" '{"event_type":"appui"}' ;;
+  factoryreset) pub "$TOPIC/bouton" '{"event_type":"reset"}' ;;
+esac
 case "$EV" in power|wake) R_=-r ;; *) R_= ;; esac   # retenus : la page web et HA les voient après coup
 pub "$TOPIC/$EV" "$JSON" $R_
 [ -n "$R_" ] && echo "$JSON" > $R/$EV.json           # pour la page web

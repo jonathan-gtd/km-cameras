@@ -146,6 +146,9 @@ Avec kmcloud, une option `--appareil=<id>=<caméra>` par caméra, et une réécr
 ## Construction et installation
 
 **Pas à pas depuis une caméra neuve, selon sa plateforme : [docs/installation.md](docs/installation.md).**
+
+**Au quotidien (Home Assistant, SSH, mise à jour, secours), un petit tuto par caméra :
+[KM01](docs/tutos/km01.md), [KM02](docs/tutos/km02.md), [KM03](docs/tutos/km03.md).**
 Résumé :
 
 L'arborescence `/usr` est construite une fois par Buildroot, pour les deux caméras ; chaque caméra

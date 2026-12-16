@@ -4,7 +4,7 @@
 # republié (etat), ce qui garde Home Assistant et la page synchronisés.
 #   lumiere ON|OFF ; infrarouge auto|marche|arret ; maint ON|OFF
 #   pir_en ON|OFF ; pir_sens tres_basse|basse|moyenne|haute|tres_haute
-#   snap snap ; live ON|OFF ; sirene <s|bip|stop>
+#   snap snap ; live ON|OFF ; sirene <s|duree|bip|stop> ; sirene_duree <s> (durée de « duree », 1…120)
 #   ptz gauche|droite|haut|bas|centre|calibrer ; pan -100…100 (%, gauche → droite) ;
 #   tilt 0…100 (%, droit devant → vers le bas). Après un mouvement : photo et positions.
 #   preset <nom> (aller à) ; preset_nom <nom> (mémoriser ici) ; preset_suppr <nom>
@@ -23,7 +23,13 @@ case "$o" in
   maint)   if [ "$val" = ON ]; then /usr/km/maint on; else /usr/km/maint off; fi ;;
   live)    if [ "$val" = ON ]; then /usr/km/live >/dev/null 2>&1 & else /usr/km/live off >/dev/null 2>&1 & fi ;;
   snap)    /usr/km/snap >/dev/null 2>&1 & ;;
-  sirene)  /usr/km/sirene "$val" >/dev/null 2>&1 & ;;
+  sirene)
+    [ "$val" = duree ] && val=$(/usr/km/reglages get SIRENE_DUREE) && val=${val:-5}
+    /usr/km/sirene "$val" >/dev/null 2>&1 & ;;
+  sirene_duree)
+    case "$val" in ''|*[!0-9.]*) exit 2 ;; esac
+    val=${val%.*}; [ "$val" -lt 1 ] && val=1; [ "$val" -gt 120 ] && val=120
+    /usr/km/reglages set SIRENE_DUREE "$val" ;;
   infrarouge)
     case "$val" in auto|marche|arret) echo "$val" > /etc/jffs2/km_ir; /usr/km/jour-nuit ;; *) exit 2 ;; esac ;;
   pir_en)

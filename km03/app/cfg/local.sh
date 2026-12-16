@@ -126,15 +126,15 @@ clip() {   # options de kmimp pour un clip sur la carte (vide sans carte), aprè
   done
   echo "-o $SD/$TOPIC/$(date +%Y%m%d-%H%M%S).h264"
 }
-# éveil continu au soleil (comme km01) : entrée si l'option est active, batterie ≥ bat_eveil %, en charge
-# et soleil ≥ soleil_eveil degrés ; sortie sous bat_veille % ou soleil_veille degrés, en mode économie
+# éveil continu au soleil (comme km01 0.14.3) : entrée si l'option est active, batterie ≥ bat_eveil %
+# (en charge ou non) et soleil ≥ soleil_eveil degrés ; sortie sous bat_veille % ou soleil_veille degrés, en mode économie
 # ou si l'option est coupée. continu_ok entree|maintien
 continu_ok() {
   [ -e $C/soleil ] || return 1
   economie && return 1
   hauteur_soleil
   if [ "$1" = entree ]; then
-    en_charge && [ $PCT -ge $(reglage bat_eveil 90) ] && [ $SOLH -ge $(reglage soleil_eveil 10) ]
+    [ $PCT -ge $(reglage bat_eveil 90) ] && [ $SOLH -ge $(reglage soleil_eveil 10) ]
   else
     [ $PCT -ge $(reglage bat_veille 75) ] && [ $SOLH -ge $(reglage soleil_veille 5) ]
   fi
@@ -420,8 +420,16 @@ if continu_ok entree; then
 fi
 [ $MQ = 1 ] && etat OFF
 
-# mode maintenance : reste allumée (SSH, tunnel) tant que le fichier « maint » est là
-while [ -e $C/maint ]; do sleep 5; done
+# mode maintenance : reste allumée (SSH, tunnel) tant que le fichier « maint » est là, 30 min au plus
+# (comme km01 : une maintenance oubliée viderait la batterie) ; la remettre depuis HA pour 30 min de plus
+i=0
+while [ -e $C/maint ]; do
+  sleep 5; i=$((i + 5))
+  if [ $i -ge 1800 ]; then
+    rm -f $C/maint; log "maintenance arrêtée après 30 min"
+    echo "$TOPIC/maint${T}OFF" | pub maint-fin
+  fi
+done
 # sirène en cours : on la laisse finir (5 min au plus)
 i=0; while [ -n "$(pid_de kmson)" ] && [ $i -lt 300 ]; do sleep 1; i=$((i + 1)); done
 

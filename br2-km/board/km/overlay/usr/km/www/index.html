@@ -188,7 +188,8 @@ document.querySelectorAll("[data-ptz]").forEach((b) => { b.onclick = () => cmd("
 inter("g-eclairage", "Lumière blanche", "lumiere");
 choix("g-eclairage", "Infrarouge", "infrarouge/mode", [["auto", "auto (soleil)"], ["marche", "marche"], ["arret", "arrêt"]], "infrarouge");
 texte("g-eclairage", "Vision nocturne", (e) => e.vision_nocturne === "ON" ? "oui" : "non");
-boutons("g-eclairage", "Sirène", [["Bip", "sirene", "bip"], ["5 s", "sirene", "5"], ["Stop", "sirene", "stop"]]);
+boutons("g-eclairage", "Sirène", [["Bip", "sirene", "bip"], ["Sonner", "sirene", "duree"], ["Stop", "sirene", "stop"]]);
+nombre("g-eclairage", "Durée de la sirène", "sirene_duree", 1, 120, 1, "s");
 
 // Détection
 inter("g-detection", "Détection PIR", "pir_en");
