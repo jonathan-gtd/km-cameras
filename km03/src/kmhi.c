@@ -12,6 +12,7 @@
  *   kmhi -l N [0|1]                            LED N (0, 1) de la carte : allume, éteint ou lit (/dev/strnio)
  *   kmhi -e LAT LON [SEUIL]                    « 1 » s'il fait nuit (soleil sous SEUIL degrés, -2 par défaut)
  *                                              ou « 0 », puis la hauteur du soleil (calcul de kmpower)
+ *   kmhi -f CHEMIN                             Mo libres et Mo au total du système de fichiers
  *   kmhi -b                                    affiche les appuis sur les boutons du T31 (essai)
  *
  * Le démon compte aussi les requêtes de la puce (/tmp/km/rCMD) et les appuis sur les boutons du T31
@@ -33,6 +34,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/statfs.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <sys/stat.h>
@@ -198,7 +200,8 @@ static double asin_(double x)
 /* Requête de la puce (55 01, commande CMD) : compteur et octet 8 (données) dans /tmp/km/rCMD, lus par
  * local.sh. Commandes relevées dans ppsapp (apps/pps_syslink_msg.c) : 01 reset, 04 appui sur le bouton,
  * 05 PIR (toutes les ~3 s tant qu'il voit du mouvement), 0a état du réseau, 1c arrachement (octet 8 = état),
- * 25 maintien de kmcloud. */
+ * 25 maintien de kmcloud. La réponse au maintien (55 02, commande 02) donne l'état d'alimentation
+ * (0 batterie, 1 en charge, 2 chargée, 3 : compté comme charge par ppsapp) : /tmp/km/puce. */
 static void compte(const char *nom, unsigned long n, int v)
 {
 	char f[40], g[40];
@@ -344,6 +347,16 @@ static int demon(int chien)
 			bootinfo(e + 16);
 			infos = 1;
 		}
+		if (e[1] == 0x02 && ne >= 16 + 12 && e[10] == 0x02) { /* réponse au maintien (pps_syslink_msg.c) :
+			 * réseau, ?, état d'alimentation, batterie %, signal (int32) -> /tmp/km/puce */
+			FILE *f = fopen("/tmp/km/puce.n", "w");
+			if (f) {
+				int rssi = e[20] | e[21] << 8 | e[22] << 16 | e[23] << 24;
+				fprintf(f, "%d %d %d %d\n", e[16], e[18], e[19], rssi);
+				fclose(f);
+				rename("/tmp/km/puce.n", "/tmp/km/puce");
+			}
+		}
 		if (e[1] == 0x01 && ne >= 16) { /* requête de la puce : compteur par commande */
 			char nom[8];
 			snprintf(nom, sizeof(nom), "r%02x", e[10]);
@@ -383,6 +396,14 @@ int main(int argc, char **argv)
 		double gmst = 18.697374558 + 24.06570982441908 * d, ha = (gmst * 15 + lo) * r - ra;
 		double h = asin_(sin_(la) * sin_(dec) + cos_(la) * cos_(dec) * cos_(ha)) / r;
 		printf("%d %.1f\n", h < seuil, h);
+		return 0;
+	}
+	if (argc > 2 && !strcmp(argv[1], "-f")) { /* kmhi -f CHEMIN : Mo libres, Mo au total (pas de df ici) */
+		struct statfs st;
+		if (statfs(argv[2], &st))
+			return 1;
+		printf("%llu %llu\n", (unsigned long long)st.f_bavail * st.f_bsize >> 20,
+		       (unsigned long long)st.f_blocks * st.f_bsize >> 20);
 		return 0;
 	}
 	if (argc > 1 && !strcmp(argv[1], "-b")) { /* boutons, en continu (essai) */

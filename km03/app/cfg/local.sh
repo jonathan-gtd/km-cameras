@@ -13,7 +13,8 @@
 # flux, 60 par défaut), « sans_pir » (présent : détecteur PIR coupé), « sans_osd » (présent : pas d'horodatage incrusté), « url » (rtsp://192.168.2.2:8554/km03 par défaut), « maint » (présent : la
 # caméra reste allumée après le flux), « sirene_duree », « sirene_son », « sirene_volume » (réglages de la
 # sirène), photo : /tmp/km/photo.jpg (voir photo_demande), « ir » (vision nocturne : auto, marche, arret), « sans_led » (présent : LED éteintes),
-# « ntp » (serveur de temps, la passerelle par défaut), « reveils_pir » (compteur), « lieu.conf » (LAT, LON,
+# « sans_sd » (présent : pas de clips sur la carte SD), « soleil » (présent : éveil continu au soleil), « bat_eveil », « bat_veille », « soleil_eveil »,
+# « soleil_veille » (seuils, comme km01), « ntp » (serveur de temps, la passerelle par défaut), « reveils_pir » (compteur), « lieu.conf » (LAT, LON,
 # SEUIL : hauteur du soleil pour la vision nocturne automatique), « mqtt.conf » (HOST, PORT, USER, PASS,
 # TOPIC ; sans lui, pas de MQTT). Bouton reset du T31 : appui court = mode maintenance marche/arrêt, appui
 # de 3 s ou plus (ou « reset » de la puce) = réglages d'usine de ce firmware (les fichiers ci-dessus). Busybox de km03 : ni grep, ni sed, ni cut, ni head ; tout est fait avec le shell.
@@ -82,6 +83,62 @@ nuit_calcul() {
 nuit_calcul
 etat_nuit() { [ "$(cat /tmp/km/nuit 2>/dev/null)" = 1 ] && echo ON || echo OFF; }
 mode_ir() { M=$(cat $C/ir 2>/dev/null); case "$M" in marche|arret) echo $M ;; *) echo auto ;; esac; }
+# nombre réglé dans un fichier, avec sa valeur par défaut (entier, signe permis)
+reglage() { V=$(cat $C/$1 2>/dev/null); case "$V" in ''|-|*[!0-9-]*|?*-*) V=$2 ;; esac; echo $V; }
+# batterie (kmbat) : PCT (entier), VOLT (mV) ; alimentation selon la puce (réponse au maintien, kmhi) :
+# 0 batterie, 1 en charge, 2 chargée, 3 compté comme charge par ppsapp
+batterie() {
+  B=$($C/kmbat 2>/dev/null); PCT=${B#*'"pct":'}; PCT=${PCT%%[.,\}]*}; VOLT=${B#*'"volt":'}; VOLT=${VOLT%%[,\}]*}
+  case "$PCT" in ''|*[!0-9]*) PCT=0 ;; esac; case "$VOLT" in ''|*[!0-9]*) VOLT=0 ;; esac
+  set -- $(cat /tmp/km/puce 2>/dev/null); ALIM=${2:-0}
+}
+en_charge() { [ "$ALIM" = 1 ] || [ "$ALIM" = 2 ] || [ "$ALIM" = 3 ]; }
+# mode économie (comme km01) : batterie sous 3650 mV sans charge ; plus de sirène (sauf maintenance),
+# de flux prolongé ni d'éveil continu
+economie() { batterie; [ "$VOLT" -gt 0 ] && [ "$VOLT" -lt 3650 ] && ! en_charge; }
+hauteur_soleil() {
+  SOLH=-90
+  if [ -r $C/lieu.conf ] && [ "$(date +%Y)" -ge 2025 ]; then
+    . $C/lieu.conf; set -- $($C/kmhi -e "$LAT" "$LON"); SOLH=${2%.*}; case "$SOLH" in ''|-) SOLH=0 ;; esac
+  fi
+}
+# carte SD : clips H.264 bruts (lisibles par VLC, ffmpeg) dans km03/AAAAMMJJ-HHMMSS.h264, un par flux ;
+# les plus anciens effacés sous 200 Mo libres. Le nœud de périphérique est créé d'après /proc/partitions
+# (pas de mdev au démarrage). SD=/tmp/sd montée, sinon vide.
+SD=
+sd_monter() {
+  [ -e $C/sans_sd ] && return
+  while read -r ma mi bl nom; do
+    case "$nom" in mmcblk0p1|mmcblk0) DEV=$nom; MA=$ma; MI=$mi; [ "$nom" = mmcblk0p1 ] && break ;; esac
+  done < /proc/partitions
+  [ -n "$DEV" ] || return
+  [ -e /dev/$DEV ] || mknod /dev/$DEV b $MA $MI
+  mkdir -p /tmp/sd
+  if mount -t vfat /dev/$DEV /tmp/sd 2>> $L; then SD=/tmp/sd; mkdir -p $SD/$TOPIC; log "carte SD montée ($DEV)"
+  else log "carte SD : montage impossible ($DEV)"; fi
+}
+sd_libre() { if [ -n "$SD" ] && set -- $($C/kmhi -f $SD); then echo ${1:-0}; else echo None; fi; }   # None : inconnu pour HA
+clip() {   # options de kmimp pour un clip sur la carte (vide sans carte), après ménage
+  [ -n "$SD" ] && [ ! -e $C/sans_sd ] || return
+  n=0; while L2=$(sd_libre) && [ "$L2" != None ] && [ "$L2" -lt 200 ] && [ $n -lt 50 ]; do
+    for f in $SD/$TOPIC/*.h264; do [ -e "$f" ] && { rm -f "$f"; log "carte SD : $f effacé"; }; break; done
+    n=$((n + 1))
+  done
+  echo "-o $SD/$TOPIC/$(date +%Y%m%d-%H%M%S).h264"
+}
+# éveil continu au soleil (comme km01) : entrée si l'option est active, batterie ≥ bat_eveil %, en charge
+# et soleil ≥ soleil_eveil degrés ; sortie sous bat_veille % ou soleil_veille degrés, en mode économie
+# ou si l'option est coupée. continu_ok entree|maintien
+continu_ok() {
+  [ -e $C/soleil ] || return 1
+  economie && return 1
+  hauteur_soleil
+  if [ "$1" = entree ]; then
+    en_charge && [ $PCT -ge $(reglage bat_eveil 90) ] && [ $SOLH -ge $(reglage soleil_eveil 10) ]
+  else
+    [ $PCT -ge $(reglage bat_veille 75) ] && [ $SOLH -ge $(reglage soleil_veille 5) ]
+  fi
+}
 
 # ---- MQTT ----------------------------------------------------------------------------------------
 MQ=0
@@ -126,6 +183,17 @@ reglages() {
   echo "$TOPIC/led$T$([ -e $C/sans_led ] && echo OFF || echo ON)"
   echo "$TOPIC/ntp$T$(cat $C/ntp 2>/dev/null)"
   echo "$TOPIC/pir_cnt$T$(cat $C/reveils_pir 2>/dev/null || echo 0)"
+  echo "$TOPIC/soleil$T$([ -e $C/soleil ] && echo ON || echo OFF)"
+  for k in bat_eveil:90 bat_veille:75 soleil_eveil:10 soleil_veille:5; do echo "$TOPIC/${k%:*}$T$(reglage ${k%:*} ${k#*:})"; done
+  echo "$TOPIC/continu$T$(cat /tmp/km/continu 2>/dev/null || echo OFF)"
+  echo "$TOPIC/sd$T$([ -e $C/sans_sd ] && echo OFF || echo ON)"
+  alim_etat
+}
+alim_etat() {   # charge et mode économie
+  if economie; then E2=ON; else E2=OFF; fi
+  echo "$TOPIC/alim$T$ALIM"
+  echo "$TOPIC/eco$T$E2"
+  echo "$TOPIC/sd_libre$T$(sd_libre)"
 }
 etat() {   # état publié (retenu) pour Home Assistant
   B=$($C/kmbat 2>/dev/null)
@@ -169,6 +237,16 @@ decouverte() {   # découverte Home Assistant, à chaque réveil (le courtier pe
     echo "$h/binary_sensor/${TOPIC}_arrachement/config$T"'{"name":"Arrachement","unique_id":"'$TOPIC'_arrachement","state_topic":"'$TOPIC'/arrachement","device_class":"tamper",'"$D"'}'
     echo "$h/sensor/${TOPIC}_pir_cnt/config$T"'{"name":"Réveils PIR","unique_id":"'$TOPIC'_pir_cnt","state_topic":"'$TOPIC'/pir_cnt","state_class":"total_increasing","entity_category":"diagnostic","icon":"mdi:counter",'"$D"'}'
     echo "$h/text/${TOPIC}_ntp/config$T"'{"name":"Serveur NTP","unique_id":"'$TOPIC'_ntp","command_topic":"'$TOPIC'/ntp/set","state_topic":"'$TOPIC'/ntp","max":64,"retain":true,"entity_category":"config","icon":"mdi:clock-check-outline",'"$D"'}'
+    echo "$h/sensor/${TOPIC}_charge_etat/config$T"'{"name":"Charge","unique_id":"'$TOPIC'_charge_etat","state_topic":"'$TOPIC'/alim","value_template":"{{ {\"0\": \"non\", \"1\": \"en charge\", \"2\": \"chargée\", \"3\": \"en charge\"}.get(value, value) }}","icon":"mdi:battery-charging",'"$D"'}'
+    echo "$h/binary_sensor/${TOPIC}_eco/config$T"'{"name":"Mode économie","unique_id":"'$TOPIC'_eco","state_topic":"'$TOPIC'/eco","entity_category":"diagnostic","icon":"mdi:battery-alert-variant-outline",'"$D"'}'
+    echo "$h/switch/${TOPIC}_soleil/config$T"'{"name":"Éveil continu au soleil","unique_id":"'$TOPIC'_soleil","command_topic":"'$TOPIC'/soleil/set","state_topic":"'$TOPIC'/soleil","retain":true,"entity_category":"config","icon":"mdi:solar-power-variant",'"$D"'}'
+    for n in "bat_eveil:Batterie pour s’éveiller:%:50:100:mdi:battery-arrow-up" "bat_veille:Batterie pour se rendormir:%:20:100:mdi:battery-arrow-down" "soleil_eveil:Soleil pour s’éveiller:°:-10:60:mdi:weather-sunset-up" "soleil_veille:Soleil pour se rendormir:°:-10:60:mdi:weather-sunset-down"; do
+      k=${n%%:*}; r=${n#*:}; nom=${r%%:*}; r=${r#*:}; u=${r%%:*}; r=${r#*:}; mn=${r%%:*}; r=${r#*:}; mx=${r%%:*}; ic=${r#*:}
+      echo "$h/number/${TOPIC}_$k/config$T"'{"name":"'"$nom"'","unique_id":"'$TOPIC'_'$k'","command_topic":"'$TOPIC'/'$k'/set","state_topic":"'$TOPIC'/'$k'","min":'$mn',"max":'$mx',"step":1,"unit_of_measurement":"'$u'","mode":"box","retain":true,"entity_category":"config","icon":"'$ic'",'"$D"'}'
+    done
+    echo "$h/switch/${TOPIC}_sd/config$T"'{"name":"Copie des clips sur carte SD","unique_id":"'$TOPIC'_sd","command_topic":"'$TOPIC'/sd/set","state_topic":"'$TOPIC'/sd","retain":true,"entity_category":"config","icon":"mdi:sd",'"$D"'}'
+    echo "$h/sensor/${TOPIC}_sd_libre/config$T"'{"name":"Carte SD","unique_id":"'$TOPIC'_sd_libre","state_topic":"'$TOPIC'/sd_libre","unit_of_measurement":"Mo","entity_category":"diagnostic","icon":"mdi:micro-sd",'"$D"'}'
+    echo "$h/binary_sensor/${TOPIC}_continu/config$T"'{"name":"Éveil continu actif","unique_id":"'$TOPIC'_continu","state_topic":"'$TOPIC'/continu","icon":"mdi:white-balance-sunny",'"$D"'}'
     echo "$h/switch/${TOPIC}_maint/config$T"'{"name":"Mode maintenance","unique_id":"'$TOPIC'_maint","command_topic":"'$TOPIC'/maint/set","state_topic":"'$TOPIC'/maint","retain":true,"entity_category":"config","icon":"mdi:wrench-clock",'"$D"'}'
   } | pub ha
 }
@@ -185,6 +263,10 @@ commande() {   # commande <objet> <valeur>
     infrarouge|ir) case "$2" in auto) rm -f $C/ir ;; marche|arret) echo "$2" > $C/ir.n && mv $C/ir.n $C/ir ;; esac; nuit_calcul ;;
     led) if [ "$2" = ON ]; then rm -f $C/sans_led; else touch $C/sans_led; fi; led_etat ;;
     snap) photo_demande ;;
+    sd) if [ "$2" = ON ]; then rm -f $C/sans_sd; else touch $C/sans_sd; fi ;;   # au prochain flux
+    soleil) if [ "$2" = ON ]; then touch $C/soleil; else rm -f $C/soleil; fi ;;
+    bat_eveil|bat_veille|soleil_eveil|soleil_veille)
+      V=${2%.*}; case "$V" in ''|-|*[!0-9-]*|?*-*) ;; *) [ "$V" -ge -10 ] && [ "$V" -le 100 ] && echo "$V" > $C/$1.n && mv $C/$1.n $C/$1 ;; esac ;;
     ntp) case "$2" in *[!A-Za-z0-9.:-]*) ;; '') rm -f $C/ntp ;; *) echo "$2" > $C/ntp.n && mv $C/ntp.n $C/ntp ;; esac ;;
     *) log "commande inconnue : $1 $2"; return ;;
   esac
@@ -197,6 +279,7 @@ sirene() {   # sirene ON|OFF : son en boucle pendant la durée réglée, état p
   P=$(pid_de kmson)
   if [ "$1" = ON ]; then
     [ -n "$P" ] && return
+    if economie && [ ! -e $C/maint ]; then log "sirène refusée (mode économie)"; echo "$TOPIC/sirene${T}OFF" | pub sirene-off; return; fi
     sirene_reglages
     (
       echo "$TOPIC/sirene${T}ON" | pub sirene-on
@@ -274,12 +357,14 @@ surveille() {
     photo_envoi
     TOUR=$((TOUR + 1))
     if [ $((TOUR % 60)) = 0 ]; then
+      alim_etat
       nuit_calcul; A=$NUIT; NUIT=$(etat_nuit)
       [ "$NUIT" != "$A" ] && { log "infrarouge $NUIT"; echo "$TOPIC/vision_nocturne$T$NUIT"; }
     fi
     sleep 1
   done
 }
+sd_monter
 mkdir -p /tmp/km; rm -f /tmp/km/fin
 if [ $MQ = 1 ]; then
   ( while [ ! -e /tmp/km/fin ]; do surveille | pub pir; DEJA=1; sleep 2; done ) &
@@ -309,15 +394,30 @@ fi
 # ---- flux ----------------------------------------------------------------------------------------
 log "flux $DUREE s vers $URL"
 E=$E_OSD
-LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t "$DUREE" -s $E -j /tmp/km/photo.jpg >> $L 2>&1
+LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t "$DUREE" -s $E -j /tmp/km/photo.jpg $(clip) >> $L 2>&1
 log "fin du flux ($?)"
 # mouvement encore vu par le PIR : le flux continue, 30 s de plus à chaque fois, 5 min au plus
 EN_PLUS=0
-while [ "$(cat /tmp/km/mouvement 2>/dev/null)" = ON ] && [ $EN_PLUS -lt 300 ]; do
+while [ "$(cat /tmp/km/mouvement 2>/dev/null)" = ON ] && [ $EN_PLUS -lt 300 ] && ! economie; do
   log "mouvement : flux prolongé de 30 s"
-  LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t 30 -s $E -j /tmp/km/photo.jpg >> $L 2>&1
+  LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t 30 -s $E -j /tmp/km/photo.jpg $(clip) >> $L 2>&1
   EN_PLUS=$((EN_PLUS + 30))
 done
+# éveil continu au soleil : flux sans fin tant que les conditions tiennent (relevées chaque minute),
+# une photo toutes les 10 min
+if continu_ok entree; then
+  log "éveil continu au soleil (batterie $PCT %, soleil $SOLH°)"
+  echo ON > /tmp/km/continu; echo "$TOPIC/continu${T}ON" | pub continu
+  N=0
+  while continu_ok maintien; do
+    # tranches de 10 min : un clip par tranche sur la carte SD
+    [ -n "$(pid_de kmimp)" ] || LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t 600 -s $E -j /tmp/km/photo.jpg $(clip) >> $L 2>&1 &
+    sleep 60; N=$((N + 1)); [ $((N % 10)) = 0 ] && touch /tmp/km/photo_demande
+  done
+  P=$(pid_de kmimp); [ -n "$P" ] && kill $P; sleep 3
+  log "fin de l'éveil continu (batterie $PCT %, soleil $SOLH°)"
+  echo OFF > /tmp/km/continu; echo "$TOPIC/continu${T}OFF" | pub continu
+fi
 [ $MQ = 1 ] && etat OFF
 
 # mode maintenance : reste allumée (SSH, tunnel) tant que le fichier « maint » est là
@@ -327,6 +427,7 @@ i=0; while [ -n "$(pid_de kmson)" ] && [ $i -lt 300 ]; do sleep 1; i=$((i + 1));
 
 log "veille"
 touch /tmp/km/fin   # arrête la surveillance (PIR, boutons)
+[ -n "$SD" ] && { sync; umount $SD; }
 sleep 2
 leds 0 0
 [ -n "$S" ] && kill $S 2>/dev/null

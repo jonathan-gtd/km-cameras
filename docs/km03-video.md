@@ -62,6 +62,10 @@ que le shell, `kmpub -l` (une connexion pour plusieurs messages, retenus) et `km
 | Arrachement | `km03/arrachement` | cause du réveil `0x20`, requête `1c` de la puce |
 | Réveils PIR | `km03/pir_cnt` | fichier `reveils_pir` |
 | Serveur NTP | `km03/ntp`, commande `km03/ntp/set` (vide : la passerelle) | fichier `ntp` |
+| Charge | `km03/alim` (0 non, 1 en charge, 2 chargée, 3 en charge) | puce Wi-Fi, réponse au maintien (`/tmp/km/puce`) |
+| Mode économie | `km03/eco` | sous 3650 mV sans charge (comme km01) |
+| Éveil continu au soleil, seuils, Éveil continu actif | `km03/soleil`, `km03/bat_eveil`, `km03/bat_veille`, `km03/soleil_eveil`, `km03/soleil_veille` (+ `/set`), `km03/continu` | fichiers du même nom |
+| Copie des clips sur carte SD, Carte SD (Mo libres) | `km03/sd` (+ `/set`), `km03/sd_libre` | fichier `sans_sd`, `kmhi -f` |
 
 Une commande laissée par HA (retenue) fait réveiller la caméra par kmcloud ; `local.sh` l'applique, puis
 l'efface (message vide retenu). Vérifié le 16/12/2026 : durée 30 s puis 60 s, maintenance ON (reste
@@ -191,12 +195,40 @@ surveillance de `local.sh` l'envoie retenue sur `km03/photo` (entité caméra «
 flux en cours, « Prendre une photo » lance `kmimp` 5 s. Vérifié le 16/12/2026 (2304x1296, ~90 Ko, avec
 l'horodatage).
 
+## Éveil continu au soleil, charge, mode économie (comme km01)
+
+- La puce Wi-Fi répond au maintien (toutes les 9 s) par réseau, ?, **état d'alimentation**, batterie %,
+  signal (`apps/pps_syslink_msg.c`) ; `kmhi -d` l'écrit dans `/tmp/km/puce`. ppsapp traduit l'état
+  0 → batterie, 1 → en charge, 2 → chargée (en charge à 100 %), 3 → compté aussi comme charge ; la
+  signification exacte de 3 (panneau solaire ?) n'est pas vérifiée.
+- **Mode économie** : batterie (kmbat) sous 3650 mV sans charge → plus de sirène (sauf maintenance), de
+  flux prolongé par le PIR ni d'éveil continu.
+- **Éveil continu au soleil** (seuils et valeurs par défaut de km01 : 90 %, 75 %, 10°, 5°) : après le
+  flux du réveil, si l'option est active, la batterie ≥ « Batterie pour s'éveiller », la puce dit
+  « en charge » et le soleil ≥ « Soleil pour s'éveiller », la caméra reste éveillée et filme sans fin
+  (tranches de 10 min, une photo toutes les 10 min) ; contrôle chaque minute, sortie sous « Batterie
+  pour se rendormir » ou « Soleil pour se rendormir », en mode économie ou option coupée. Logique testée
+  hors caméra sur tous les cas ; pas encore vu en vrai (la nuit et à l'intérieur, la puce dit « batterie »).
+
+## Carte SD
+
+Le lecteur existe (`jzmmc_v1.2.0`, `vfat` dans le noyau) mais aucune carte n'était insérée le 16/12.
+`local.sh` monte `mmcblk0p1` (ou `mmcblk0`) sur `/tmp/sd` en créant le nœud d'après `/proc/partitions`, et
+`kmimp -o` écrit un clip H.264 brut par flux dans `km03/AAAAMMJJ-HHMMSS.h264` (lisible par VLC ou
+ffmpeg), en effaçant les plus anciens sous 200 Mo libres. **Pas testé avec une carte.**
+
+## Place dans la partition cfg
+
+`kmhi`, `kmbat` et `kmpub` sont liés à la uClibc 0.9.33 de la caméra (comme `kmimp`) au lieu d'être
+statiques : 85 + 42 + 111 Ko → 29 + 3 + 8 Ko. Symboles vérifiés contre `libc.so.0` et `librt.so.0` de la
+copie de flash, essais à chaud depuis `/tmp` (netlink, I2C, MQTT) avant l'installation.
+
 ## Reste à faire
 
 - Vérifier sur place les boutons (appui, reset court et long, marche/arrêt) et les couleurs des LED.
 - Sensibilité PIR (commande `15` {03, sens, impulsion}) : la table niveau → valeurs dépend du modèle
   dans ppsapp, pas encore identifiée pour le Snap B38T ; faux réveils PIR.
-- Comme km01 encore absent : clips sur carte SD, éveil continu au soleil / mode économie, charge et
-  alimentation USB, page web.
-- Place : la partition `cfg` (448 Ko) est presque pleine ; `kmpub` (111 Ko, statique) est le plus gros.
+- Comme km01 encore absent : page web (pas de serveur HTTP dans la busybox de la caméra), son des
+  clips (micro non exploité). Moteurs : aucun (Snap B38T fixe : ni pilote, ni module, ni périphérique).
+- Tester la carte SD et l'éveil continu au soleil en vrai.
 - Mettre `local.sh` et les programmes dans la partition app (image v0.2) une fois stabilisés.
