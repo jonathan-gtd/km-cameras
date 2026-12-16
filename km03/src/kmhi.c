@@ -6,6 +6,9 @@
  *                                              de la puce : battement 55 04 chaque seconde, réponse à ses
  *                                              requêtes (55 01 …), affiche le reste ;
  *                                              -w : nourrit aussi /dev/watchdog. SIGUSR1 : veille (commande 03).
+ *                                              Au lancement : infos de démarrage (commande 24), écrites en JSON
+ *                                              dans /tmp/km/bootinfo.
+ *   kmhi -n [SERVEUR]                          met l'horloge à l'heure par SNTP (défaut : la passerelle).
  *
  * Trame (relevée avec strace sur ppsapp, voir docs/km03-keepalive.md) :
  *   en-tête netlink (type 0, port PID ; ppsapp utilise 1100)
@@ -22,6 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 #include <linux/netlink.h>
@@ -46,6 +52,85 @@ static int envoyer(int s, int pid, const unsigned char *t, int n)
 	nh->nlmsg_pid = pid;
 	struct sockaddr_nl noyau = { .nl_family = AF_NETLINK };
 	return sendto(s, buf, nh->nlmsg_len, 0, (struct sockaddr *)&noyau, sizeof(noyau));
+}
+
+
+/* Infos de démarrage (réponse à la commande 24, 32 octets ; décodage relevé dans ppsapp,
+ * apps/pps_syslink_msg.c) : 0-2 date de version (aa mm jj), 3-5 version, 6 cause du réveil,
+ * 7 état du réseau, 8 état de la batterie, 9 batterie en %, 12 signal Wi-Fi (int32), 16 heure unix
+ * (u32 ; ppsapp la donne à son horloge, mais la puce rend quelques milliers : pas une date),
+ * 20 fournisseur, 30 somme des octets 0-29 (u16). */
+static void bootinfo(const unsigned char *b)
+{
+	unsigned somme = 0;
+	for (int i = 0; i < 30; i++)
+		somme += b[i];
+	int ok = (somme & 0xffff) == (unsigned)(b[30] | b[31] << 8);
+	int rssi = (int)(b[12] | b[13] << 8 | b[14] << 16 | (unsigned)b[15] << 24);
+	unsigned heure = b[16] | b[17] << 8 | b[18] << 16 | (unsigned)b[19] << 24; /* pas une date (≈ 5000) */
+	mkdir("/tmp/km", 0755);
+	FILE *f = fopen("/tmp/km/bootinfo.n", "w");
+	if (!f)
+		return;
+	fprintf(f, "{\"reveil\":%d,\"reseau\":%d,\"batterie_etat\":%d,\"batterie_pct\":%d,\"rssi\":%d,"
+		"\"horloge_puce\":%u,\"version\":\"%d.%d.%d.20%02d%02d%02d\",\"controle\":%s}\n",
+		b[6], b[7], b[8], b[9], rssi, heure, b[3], b[4], b[5], b[0], b[1], b[2], ok ? "true" : "false");
+	fclose(f);
+	rename("/tmp/km/bootinfo.n", "/tmp/km/bootinfo");
+}
+
+/* SNTP (RFC 4330) : une requête, trois essais d'une seconde. Serveur par défaut : la passerelle
+ * (/proc/net/route), comme ntpd sur km01/km02. */
+static int heure_ntp(const char *serveur)
+{
+	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(123) };
+	if (serveur) {
+		if (!inet_aton(serveur, &a.sin_addr)) {
+			fprintf(stderr, "kmhi : adresse %s invalide\n", serveur);
+			return 2;
+		}
+	} else {
+		FILE *f = fopen("/proc/net/route", "r");
+		char ligne[256], ifc[32];
+		unsigned dest, gw, flags;
+		while (f && fgets(ligne, sizeof(ligne), f))
+			if (sscanf(ligne, "%31s %x %x %x", ifc, &dest, &gw, &flags) == 4 && dest == 0 && (flags & 2)) {
+				a.sin_addr.s_addr = gw;
+				break;
+			}
+		if (f)
+			fclose(f);
+		if (!a.sin_addr.s_addr) {
+			fprintf(stderr, "kmhi : pas de passerelle\n");
+			return 1;
+		}
+	}
+	int s = socket(AF_INET, SOCK_DGRAM, 0);
+	struct timeval tv = { .tv_sec = 1 };
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	for (int essai = 0; essai < 3; essai++) {
+		unsigned char m[48] = { 0x1b }; /* LI 0, version 3, mode client */
+		if (sendto(s, m, sizeof(m), 0, (struct sockaddr *)&a, sizeof(a)) < 0)
+			continue;
+		struct sockaddr_in de;
+		socklen_t l = sizeof(de);
+		int n = recvfrom(s, m, sizeof(m), 0, (struct sockaddr *)&de, &l);
+		if (n < 48 || de.sin_addr.s_addr != a.sin_addr.s_addr || (m[0] & 7) != 4 || !m[1])
+			continue;
+		uint32_t sec = (uint32_t)m[40] << 24 | m[41] << 16 | m[42] << 8 | m[43];
+		uint32_t frac = (uint32_t)m[44] << 24 | m[45] << 16 | m[46] << 8 | m[47];
+		struct timeval t = { .tv_sec = (time_t)(sec - 2208988800u), .tv_usec = (long)((uint64_t)frac * 1000000 >> 32) };
+		if (settimeofday(&t, NULL) < 0) {
+			perror("settimeofday");
+			break;
+		}
+		close(s);
+		printf("heure réglée par %s\n", inet_ntoa(a.sin_addr));
+		return 0;
+	}
+	close(s);
+	fprintf(stderr, "kmhi : pas de réponse NTP de %s\n", inet_ntoa(a.sin_addr));
+	return 1;
 }
 
 static volatile sig_atomic_t veille;
@@ -85,6 +170,9 @@ static int demon(int chien)
 	unsigned seq = 0x80;
 	double vu = 0, maintien = 0, bat = 0;
 	unsigned long battements = 0;
+	unsigned char seq24 = 0;
+	int infos = 0; /* infos de démarrage : demandées au lancement, redemandées sans réponse */
+	double demande = -10;
 	for (;;) {
 		double t = maintenant();
 		if (wd >= 0)
@@ -99,6 +187,13 @@ static int demon(int chien)
 			envoyer(s, pid, m, 16);
 			seq++;
 			maintien = t;
+		}
+		if (!infos && t - demande >= 3) { /* commande 24, synchrone : 55 06 SEQ … | 55 SEQ 24 … */
+			seq24 = seq & 0xff;
+			unsigned char m[16] = { 0x55, 0x06, seq24, 0, 0, 0, 8, 0, 0x55, seq24, 0x24, 0, 0, 0, 8, 0 };
+			envoyer(s, pid, m, 16);
+			seq++;
+			demande = t;
 		}
 		if (veille) {
 			unsigned char m[28] = { 0x55, 0x06, seq & 0xff, 0, 0, 0, 20, 0, 0x55, seq & 0xff, 0x03, 0, 0, 0, 20, 0, 1 };
@@ -121,6 +216,10 @@ static int demon(int chien)
 		}
 		printf("%.1f ", t);
 		hexa("reçu", e, ne);
+		if (!infos && e[1] == 0x07 && e[2] == seq24 && ne >= 16 + 32 && e[10] == 0x24) {
+			bootinfo(e + 16);
+			infos = 1;
+		}
 		if (e[1] == 0x01 && ne <= (int)sizeof(buf) - NLMSG_HDRLEN) { /* requête de la puce : écho en 55 02, octet 4 = 1 */
 			e[1] = 0x02;
 			e[4] = 0x01;
@@ -134,6 +233,8 @@ int main(int argc, char **argv)
 {
 	if (argc > 1 && !strcmp(argv[1], "-d"))
 		return demon(argc > 2 && !strcmp(argv[2], "-w"));
+	if (argc > 1 && !strcmp(argv[1], "-n"))
+		return heure_ntp(argc > 2 ? argv[2] : NULL);
 
 	int pid = 1101, a = 1, seq16 = -1;
 	for (;;) {
@@ -147,7 +248,7 @@ int main(int argc, char **argv)
 			break;
 	}
 	if (argc <= a) {
-		fprintf(stderr, "usage : kmhi [-p PID] [-s SEQ_HEX] CMD [DONNEES_HEX]\n");
+		fprintf(stderr, "usage : kmhi [-p PID] [-s SEQ_HEX] CMD [DONNEES_HEX] | -d [-w] | -n [SERVEUR]\n");
 		return 2;
 	}
 	int cmd = (int)strtol(argv[a], NULL, 16);

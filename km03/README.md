@@ -16,8 +16,8 @@ Le firmware d'origine reste en place ; on lui ajoute :
 |---|---|
 | `app/km/start` | lanceur de la partition app (SSH, tunnel, `local.sh`) |
 | `app/cfg/local.sh` | à chaque réveil : MQTT, flux vers go2rtc/Frigate, puis coupure |
-| `src/kmhi.c` | dialogue netlink avec la puce Wi-Fi : battement (sans lui, coupure en ~10 s), chien de garde |
-| `src/kmimp/` | capture sc3338 et encodage H.264 par `libimp` de la caméra, publication RTSP |
+| `src/kmhi.c` | dialogue netlink avec la puce Wi-Fi : battement (sans lui, coupure en ~10 s), chien de garde, ordre de veille, infos de démarrage (cause du réveil, signal Wi-Fi), heure par SNTP (`-n`) |
+| `src/kmimp/` | capture sc3338 et encodage H.264 par `libimp` de la caméra, horodatage incrusté (OSD), publication RTSP |
 | `src/kmbat/` | jauge CW2015 en I2C (lecture seule) |
 | `src/kmtap/` | bibliothèque `LD_PRELOAD` qui journalise les appels `IMP_*` de `ppsapp` (étude) |
 | `br2/km03_defconfig` | Buildroot : chaîne uClibc MIPS, busybox, dropbear, strace statiques |

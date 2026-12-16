@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 typedef struct { int dev, grp, out; } IMPCell;
-enum { DEV_FS = 0, DEV_ENC = 1 };
+enum { DEV_FS = 0, DEV_ENC = 1, DEV_OSD = 4 };
 
 typedef struct {
 	uint32_t offset;
@@ -38,6 +38,7 @@ int IMP_ISP_EnableTuning(void);
 int IMP_System_Init(void);
 int IMP_System_RebaseTimeStamp(int64_t base);
 int IMP_System_Bind(IMPCell *src, IMPCell *dst);
+int IMP_System_UnBind(IMPCell *src, IMPCell *dst);
 int IMP_FrameSource_CreateChn(int chn, void *attr);
 int IMP_FrameSource_SetChnAttr(int chn, void *attr);
 int IMP_FrameSource_EnableChn(int chn);
@@ -52,4 +53,31 @@ int IMP_Encoder_ReleaseStream(int chn, IMPEncoderStream *s);
 int IMP_Encoder_RequestIDR(int chn);
 int IMP_Encoder_SetDefaultParam(void *attr, int profil, int rc, uint16_t l, uint16_t h, uint32_t ips_num,
 				uint32_t ips_den, uint32_t gop, int meme_scene, int qp, uint32_t kbps);
+
+/* OSD : structures relevées dans libppsmedia (OSD_RectInit, OSD_RectUpdate) */
+typedef struct { int x, y; } IMPPoint;
+typedef struct {
+	int type;                 /* 5 = image (OSD_REG_PIC) */
+	IMPPoint p0, p1;          /* coins, inclus */
+	int fmt;                  /* 0x19 = 16 bits ARGB1555 (bit 15 = opaque), comme ppsapp */
+	void *data;
+	uint32_t data2;
+} IMPOSDRgnAttr;
+typedef struct {
+	int show;
+	IMPPoint off;
+	float scalex, scaley;
+	int gAlphaEn, fgAlpha, bgAlpha;
+	int layer;
+} IMPOSDGrpRgnAttr;
+int IMP_OSD_SetPoolSize(int taille);
+int IMP_OSD_CreateGroup(int grp);
+int IMP_OSD_CreateRgn(IMPOSDRgnAttr *attr);
+int IMP_OSD_RegisterRgn(int h, int grp, IMPOSDGrpRgnAttr *attr);
+int IMP_OSD_SetRgnAttr(int h, IMPOSDRgnAttr *attr);
+int IMP_OSD_GetGrpRgnAttr(int h, int grp, IMPOSDGrpRgnAttr *attr);
+int IMP_OSD_SetGrpRgnAttr(int h, int grp, IMPOSDGrpRgnAttr *attr);
+int IMP_OSD_Start(int grp);
+int IMP_OSD_ShowRgn(int h, int grp, int show);
+int IMP_OSD_UpdateRgnAttrData(int h, void *data);
 #endif

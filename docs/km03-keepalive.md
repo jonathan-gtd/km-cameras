@@ -76,7 +76,7 @@ le temps de la commande — moins de 15 s, sinon le chien de garde redémarre la
 - cadre interne : `55 seq8 cmd 00 | 00 00 long 00 | données`, long = 8 + données.
 
 Commandes relevées dans `ppsapp` (`hal/pps_hi3861l_api.c`) : `03` veille (`{param, 0, plan_diff}`),
-`08` redémarrage, `16` PIR, `1a` intervalle d'alarme, `24` infos de démarrage, `28`/`29` lire/écrire le
+`08` redémarrage, `16` PIR, `1a` intervalle d'alarme, `24` infos de démarrage (décodées dans `km03-video.md`), `28`/`29` lire/écrire le
 serveur Meari (écrire est accepté mais sans effet visible), `2b` appareil en ligne, `31` cadence du maintien.
 
 ## Garder le T31 allumé sans ppsapp
