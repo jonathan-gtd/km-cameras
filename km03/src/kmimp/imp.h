@@ -1,0 +1,55 @@
+/* Sous-ensemble de l'API libimp (SDK Ingenic T31) utilisé par kmimp. Les structures dont on ne lit pas
+ * les champs sont des tampons opaques, remplis comme ppsapp les remplit (relevé par km03/src/kmtap). */
+#ifndef IMP_H
+#define IMP_H
+#include <stdint.h>
+
+typedef struct { int dev, grp, out; } IMPCell;
+enum { DEV_FS = 0, DEV_ENC = 1 };
+
+typedef struct {
+	uint32_t offset;
+	uint32_t length;
+	int64_t timestamp;
+	int frameEnd;
+	int nalType;
+	int sliceType;
+} IMPEncoderPack;
+
+typedef struct {
+	uint32_t phyAddr;
+	uint32_t virAddr;
+	uint32_t streamSize;
+	IMPEncoderPack *pack;
+	uint32_t packCount;
+	int isVI;
+	uint32_t seq;
+	uint32_t info[8];
+} IMPEncoderStream;
+
+int IMP_System_GetVersion(char *version);
+int IMP_ISP_Open(void);
+int IMP_ISP_AddSensor(void *info);
+int IMP_ISP_EnableSensor(void);
+int IMP_ISP_DisableSensor(void);
+int IMP_ISP_DelSensor(void *info);
+int IMP_ISP_Close(void);
+int IMP_ISP_EnableTuning(void);
+int IMP_System_Init(void);
+int IMP_System_RebaseTimeStamp(int64_t base);
+int IMP_System_Bind(IMPCell *src, IMPCell *dst);
+int IMP_FrameSource_CreateChn(int chn, void *attr);
+int IMP_FrameSource_SetChnAttr(int chn, void *attr);
+int IMP_FrameSource_EnableChn(int chn);
+int IMP_FrameSource_SetFrameDepth(int chn, int depth);
+int IMP_Encoder_CreateGroup(int grp);
+int IMP_Encoder_CreateChn(int chn, void *attr);
+int IMP_Encoder_RegisterChn(int grp, int chn);
+int IMP_Encoder_StartRecvPic(int chn);
+int IMP_Encoder_PollingStream(int chn, uint32_t ms);
+int IMP_Encoder_GetStream(int chn, IMPEncoderStream *s, int block);
+int IMP_Encoder_ReleaseStream(int chn, IMPEncoderStream *s);
+int IMP_Encoder_RequestIDR(int chn);
+int IMP_Encoder_SetDefaultParam(void *attr, int profil, int rc, uint16_t l, uint16_t h, uint32_t ips_num,
+				uint32_t ips_den, uint32_t gop, int meme_scene, int qp, uint32_t kbps);
+#endif

@@ -1,0 +1,19 @@
+#!/bin/sh
+# Commandes de Home Assistant : MQTT <TOPIC>/<objet>/set, retenues pour qu'une caméra endormie
+# les trouve à son réveil (kmcloud la réveille), appliquées par cmd (liste des objets dans cmd),
+# puis effacées.
+PATH=/usr/bin:/usr/sbin:/bin:/sbin
+CONF=/usr/km/mqtt.conf; [ -r $CONF ] || exit 0; . $CONF
+: "${PORT:=1883}" "${TOPIC:=km01}"
+R=/var/run/km
+while :; do
+  [ -e $R/net ] || { sleep 2; continue; }
+  kmpub -S -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-cmd" -t "$TOPIC/+/set" |
+  while read -r sujet val; do
+    [ -n "$val" ] || continue
+    o=${sujet%/set}; o=${o##*/}
+    /usr/km/cmd "$o" "$val"
+    kmpub -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-cmdx" -t "$sujet" -m "" -r
+  done
+  sleep 5
+done

@@ -1,0 +1,42 @@
+#!/bin/sh
+# Lanceur km03 (Ingenic T31Z), greffé à la fin de /app/init/initrun.sh, à côté de l'appli
+# d'origine : SSH par clé (dropbear, port 22) et tunnel inversé vers le NUC (SSH de la caméra sur
+# 127.0.0.1:2224 du NUC), comme km01/km02 dont la puce Wi-Fi refuse l'entrant en veille.
+# Ne touche à rien d'autre. Ensuite, /home/cfg/km/local.sh (jffs2, écrit par SSH) est lancé s'il
+# existe : les essais se font par là, sans réécrire la flash.
+K=/app/km
+L=/tmp/km.log
+H=/tmp/km/root
+log() { echo "$(date '+%F %T') km : $*" >> $L; }
+log "démarrage"
+
+# compte root : maison en RAM (/ appartient au cpio, droits incertains), clés copiées
+mkdir -p $H/.ssh
+chmod 755 /tmp/km $H
+chmod 700 $H/.ssh
+cp $K/authorized_keys $H/.ssh/authorized_keys
+cp $K/known_hosts $H/.ssh/known_hosts
+chmod 600 $H/.ssh/authorized_keys
+echo "root:x:0:0:root:$H:/bin/sh" > /etc/passwd
+export HOME=$H
+for b in dbclient dropbearkey scp; do ln -sf $K/bin/$b /usr/bin/$b; done
+
+# serveur SSH : clé seulement (-s), clé d'hôte fixe (connue du NUC)
+$K/bin/dropbear -r $K/dropbear_ed25519_host_key -p 22 -s -P /tmp/km/dropbear.pid
+log "dropbear : $?"
+
+# tunnel inversé, relancé s'il tombe
+(
+  while :; do
+    $K/bin/dbclient -N -T -K 30 -o ExitOnForwardFailure=yes -o BatchMode=yes \
+      -i $K/tunnel_ed25519 -R 2224:127.0.0.1:22 km03@192.168.2.2 >> $L 2>&1
+    sleep 15
+  done
+) &
+
+# état du réseau dans le journal, une fois
+( sleep 30; ifconfig >> $L 2>&1; cat /proc/net/route >> $L 2>&1 ) &
+
+# essais persistants, sans réécrire la flash
+[ -f /home/cfg/km/local.sh ] && { log "local.sh"; sh /home/cfg/km/local.sh >> $L 2>&1 & }
+exit 0

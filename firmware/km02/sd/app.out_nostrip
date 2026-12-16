@@ -1,0 +1,25 @@
+#!/bin/sh
+# KM02 : lancé par le rcS d'origine en « core dump mode » (/etc/jffs2/core_dump présent) depuis la
+# carte SD (/mnt/tf). Rien n'est écrit en flash : retirer la carte rend la caméra d'origine.
+# /mnt/tf/run.sh démarre le firmware (sans retour) ; s'il rend la main, shell root sur la console
+# série (rcS reste bloqué ici : getty ne démarre pas).
+# Diagnostic de la plateforme recopié sur la carte seulement si /mnt/tf/km02diag/faire existe
+# (il ralentit le démarrage, donc chaque réveil).
+T=/mnt/tf
+if [ -e $T/km02diag/faire ]; then
+  N=0; while [ -d $T/km02diag/$N ]; do N=$((N + 1)); done
+  D=$T/km02diag/$N; mkdir -p $D
+  echo "=== km02 : diagnostic dans km02diag/$N ===" > /dev/ttySAK0
+  mount -t debugfs none /sys/kernel/debug 2>/dev/null
+  for c in "uname -a" "cat /proc/cmdline" "cat /proc/mtd" "cat /proc/cpuinfo" "cat /proc/meminfo" \
+           "lsmod" "ls -la /dev" "mount" "df" "ps" "ifconfig -a" "ls -laR /etc/jffs2" \
+           "ls -la /sys/class/gpio" "cat /sys/kernel/debug/gpio" "cat /sys/kernel/debug/pinctrl/*/pinmux-pins" \
+           "cat /proc/interrupts" "ls -la /usr/modules /usr/bin" "dmesg"; do
+    echo "##### $c" >> $D/diag.txt; sh -c "$c" >> $D/diag.txt 2>&1
+  done
+  tar cf $D/jffs2.tar /etc/jffs2 2>/dev/null
+  sync
+fi
+[ -f $T/run.sh ] && sh $T/run.sh
+echo "=== km02 : run.sh a rendu la main, shell root sur la console ===" > /dev/ttySAK0
+while true; do /bin/sh -i </dev/ttySAK0 >/dev/ttySAK0 2>&1; done
