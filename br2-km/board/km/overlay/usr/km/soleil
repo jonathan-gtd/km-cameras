@@ -5,12 +5,33 @@
 # degrés, en mode économie, ou si l'option est coupée. Pendant l'éveil continu : flux sans fin vers
 # go2rtc, pas de durée d'éveil maximale. Règle aussi le prochain réveil programmé (REVEIL_JOUR de
 # jour si l'option est active, REVEIL_NUIT sinon).
+# Chute de tension sous charge (batterie usée, résistance interne) : pendant le flux la tension baisse
+# de façon durable, ce qui ferait passer sous BAT_VEILLE dès l'entrée. La chute est mesurée à chaque
+# entrée (avant / 90 s après le départ du flux) et sortie (avant / 60 s après la fin du flux), moyennée dans
+# /etc/jffs2/km_chute (mV), et ajoutée à la tension pour le test de sortie (CHUTE_MV : valeur de départ).
 PATH=/usr/bin:/usr/sbin:/bin:/sbin
 R=/var/run/km
 [ -r /usr/km/km.conf ] && . /usr/km/km.conf
 [ -r /etc/jffs2/km_reglages ] && . /etc/jffs2/km_reglages
 : "${SOLEIL_ACTIF:=0}" "${BAT_EVEIL:=90}" "${BAT_VEILLE:=75}" "${SOLEIL_EVEIL:=10}" "${SOLEIL_VEILLE:=5}"
-: "${REVEIL_JOUR:=1800}" "${REVEIL_NUIT:=14400}" "${MAX_EVEIL:=600}"
+: "${REVEIL_JOUR:=1800}" "${REVEIL_NUIT:=14400}" "${MAX_EVEIL:=600}" "${CHUTE_MV:=0}"
+
+volt() { sed -n 's/.*volt=\([0-9]*\).*/\1/p' $R/power 2>/dev/null; }
+# chute_mesure entree|sortie <tension avant le changement> <délai s> : mesure plus tard, en arrière-plan
+chute_mesure() {
+  ( trap - EXIT
+    touch $R/chute.t0; sleep "$3"
+    [ $R/power -nt $R/chute.t0 ] || exit 0          # pas de relevé neuf depuis le changement
+    V1=$(volt); [ -n "$V1" ] && [ -n "$2" ] || exit 0
+    if [ "$1" = entree ]; then D=$(($2 - V1)); else D=$((V1 - $2)); fi
+    [ "$D" -ge 0 ] && [ "$D" -le 400 ] || { echo "km : chute de tension ignorée ($1, $D mV)" >> /tmp/km.log; exit 0; }
+    A=$(cat /etc/jffs2/km_chute 2>/dev/null)
+    [ -n "$A" ] && D=$(((A + D) / 2))
+    echo "$D" > /etc/jffs2/km_chute.n && mv /etc/jffs2/km_chute.n /etc/jffs2/km_chute
+    echo "km : chute de tension sous charge $D mV ($1 : $2 → $V1 mV)" >> /tmp/km.log
+    /usr/km/etat ) >/dev/null 2>&1 &
+}
+
 mkdir -p $R/soleil.lock 2>/dev/null || exit 0
 trap 'rmdir $R/soleil.lock' EXIT
 
@@ -20,26 +41,40 @@ if [ -r /usr/km/lieu.conf ] && [ -n "$T" ]; then . /usr/km/lieu.conf; ELEV=$(kmp
 set -- $(cat $R/batterie 2>/dev/null)          # pct usb chasta
 PCT=$1; USB=$2; CHASTA=$3
 ACTIF=0; [ -e $R/hold/continu ] && ACTIF=1
+V=$(volt)
+CHUTE=$(cat /etc/jffs2/km_chute 2>/dev/null); CHUTE=${CHUTE:-$CHUTE_MV}
+# pendant l'éveil continu : pourcentage de la tension corrigée de la chute (courbe COURBE, comme event)
+PCTC=$PCT
+if [ "$ACTIF" = 1 ] && [ -n "$V" ]; then
+  PCTC=$(awk -v v="$((V + CHUTE))" -v c="${COURBE:-3300:0 4150:100}" 'BEGIN { n = split(c, a, " ")
+    for (i = 1; i <= n; i++) { split(a[i], b, ":"); x[i] = b[1]; y[i] = b[2] }
+    if (v <= x[1]) { print y[1]; exit } if (v >= x[n]) { print y[n]; exit }
+    for (i = 2; i <= n; i++) if (v < x[i]) { printf "%.1f", y[i-1] + (v - x[i-1]) * (y[i] - y[i-1]) / (x[i] - x[i-1]); exit } }')
+fi
 NOUVEAU=0
 if [ "$SOLEIL_ACTIF" = 1 ] && [ "$(cat $R/eco 2>/dev/null)" != 1 ] && [ -n "$PCT" ] && [ -n "$ELEV" ]; then
-  NOUVEAU=$(awk -v a="$ACTIF" -v p="$PCT" -v e="$ELEV" -v u="$USB" -v c="$CHASTA" \
+  NOUVEAU=$(awk -v a="$ACTIF" -v p="$PCT" -v pc="$PCTC" -v e="$ELEV" -v u="$USB" -v c="$CHASTA" \
     -v be="$BAT_EVEIL" -v bv="$BAT_VEILLE" -v se="$SOLEIL_EVEIL" -v sv="$SOLEIL_VEILLE" 'BEGIN {
       charge = (u == 1 || c == 1 || c == 4 || c == 5)
-      if (a == 1) print (p + 0 >= bv + 0 && e + 0 >= sv + 0) ? 1 : 0
+      if (a == 1) print (pc + 0 >= bv + 0 && e + 0 >= sv + 0) ? 1 : 0
       else print (p + 0 >= be + 0 && e + 0 >= se + 0 && charge) ? 1 : 0 }')
 fi
 if [ "$NOUVEAU" != "$ACTIF" ]; then
   if [ "$NOUVEAU" = 1 ]; then
     touch $R/hold/continu
     [ -p $R/power.cmd ] && echo "max 86400" > $R/power.cmd
+    # chute mesurable seulement si aucun flux ne tournait déjà
+    [ "$(cat $R/flux 2>/dev/null)" = ON ] || chute_mesure entree "$V" 90
     /usr/km/live 0
     echo "km : éveil continu au soleil (batterie $PCT %, soleil $ELEV°)" >> /tmp/km.log
   else
     rm -f $R/hold/continu
     M=$MAX_EVEIL; [ -e /etc/jffs2/km_dev ] && M=86400
     [ -p $R/power.cmd ] && echo "max $M" > $R/power.cmd
-    [ -p $R/video ] && echo "rtsp fin $(cat /etc/jffs2/km_clip 2>/dev/null || echo 60)" > $R/video
-    echo "km : fin de l'éveil continu (batterie $PCT %, soleil $ELEV°)" >> /tmp/km.log
+    CLIP=$(cat /etc/jffs2/km_clip 2>/dev/null || echo 60)
+    [ -p $R/video ] && echo "rtsp fin $CLIP" > $R/video
+    chute_mesure sortie "$V" $((CLIP + 60))         # le flux finit après la durée d'un clip
+    echo "km : fin de l'éveil continu (batterie $PCT %, corrigée $PCTC % avec $CHUTE mV de chute, soleil $ELEV°)" >> /tmp/km.log
   fi
   /usr/km/etat
 fi

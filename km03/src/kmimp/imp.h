@@ -35,6 +35,7 @@ int IMP_ISP_DisableSensor(void);
 int IMP_ISP_DelSensor(void *info);
 int IMP_ISP_Close(void);
 int IMP_ISP_EnableTuning(void);
+int IMP_ISP_Tuning_SetISPRunningMode(int mode);   /* 0 jour, 1 nuit */
 int IMP_System_Init(void);
 int IMP_System_RebaseTimeStamp(int64_t base);
 int IMP_System_Bind(IMPCell *src, IMPCell *dst);
@@ -51,6 +52,7 @@ int IMP_Encoder_PollingStream(int chn, uint32_t ms);
 int IMP_Encoder_GetStream(int chn, IMPEncoderStream *s, int block);
 int IMP_Encoder_ReleaseStream(int chn, IMPEncoderStream *s);
 int IMP_Encoder_RequestIDR(int chn);
+int IMP_Encoder_StopRecvPic(int chn);
 int IMP_Encoder_SetDefaultParam(void *attr, int profil, int rc, uint16_t l, uint16_t h, uint32_t ips_num,
 				uint32_t ips_den, uint32_t gop, int meme_scene, int qp, uint32_t kbps);
 

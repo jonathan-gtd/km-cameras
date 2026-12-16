@@ -55,6 +55,13 @@ que le shell, `kmpub -l` (une connexion pour plusieurs messages, retenus) et `km
 | Sirène | `km03/sirene`, commande `km03/sirene/set` (ON/OFF) | `kmson` |
 | Durée, Son, Volume de la sirène | `km03/sirene_duree`, `km03/sirene_son`, `km03/sirene_volume` (+ `/set`) | fichiers `sirene_*` |
 | Caméra Frigate | `frigate/km03/enabled/set` ON pendant le flux, OFF après | comme km01/km02 |
+| Photo, Prendre une photo | `km03/photo` (JPEG retenu), commande `km03/snap/set` | `kmimp -j` (2 s après le début du flux, et à la demande) |
+| Infrarouge (auto, marche, arret), Vision nocturne | `km03/infrarouge/mode` (+ `km03/infrarouge/set`), `km03/vision_nocturne` | fichier `ir`, `/tmp/km/nuit`, `kmimp` |
+| LED d'état | `km03/led`, commande `km03/led/set` | fichier `sans_led`, `kmhi -l` |
+| Bouton (événement `appui`, `reset_court`, `reset_long`, `bouton1`, `bouton2`) | `km03/bouton` (non retenu) | requête `04` de la puce, boutons du T31 |
+| Arrachement | `km03/arrachement` | cause du réveil `0x20`, requête `1c` de la puce |
+| Réveils PIR | `km03/pir_cnt` | fichier `reveils_pir` |
+| Serveur NTP | `km03/ntp`, commande `km03/ntp/set` (vide : la passerelle) | fichier `ntp` |
 
 Une commande laissée par HA (retenue) fait réveiller la caméra par kmcloud ; `local.sh` l'applique, puis
 l'efface (message vide retenu). Vérifié le 16/12/2026 : durée 30 s puis 60 s, maintenance ON (reste
@@ -144,9 +151,52 @@ Options : `-o FICHIER` (H.264 brut), `-r URL`, `-t SECONDES`, `-l/-h` (taille), 
 indispensable : go2rtc essaie les sources dans l'ordre, et une source injoignable fait échouer les
 clients (404) même quand la caméra publie.
 
+## Vision nocturne, LED et boutons (`/dev/strnio`, relevé dans ppsapp et libppsmedia)
+
+Le pilote `strnio` de la carte se commande par ioctl (structure `{int n; int valeur}`) :
+
+| ioctl | Rôle |
+|---|---|
+| `0x80045202` `{0, 1\|0}` | filtre infrarouge retiré (nuit) ou en place (jour) |
+| `0x80044602` `{0, 1\|0}` | LED infrarouges |
+| `0x80044c02` `{n, 1\|0}` / `0x40044c01` | LED `n` : 0 bleue, 1 rouge (lecture) ; la LED 3 (projecteur sur d'autres modèles) n'éclaire rien ici |
+| `0x40044202` `{masque}` | boutons câblés au T31 : bit 0 « reset », 1 « axp228 », 2 « doorbell » (noms de ppsapp) |
+| `0x40044701` `{"AcShdn", 1\|0}` | ampli du haut-parleur (voir Sirène) |
+
+- **Vision nocturne** (vérifiée le 16/12/2026 : image noire, moyenne 4/255, puis noir et blanc net, 101/255) :
+  `kmimp` lit `/tmp/km/nuit` chaque seconde et applique filtre IR, LED infrarouges et
+  `IMP_ISP_Tuning_SetISPRunningMode` (1 = nuit, noir et blanc), comme `pps_media_ircut` ; tout repasse en
+  jour à la fin du flux. `local.sh` écrit `/tmp/km/nuit` au réveil puis chaque minute : en `auto`, nuit
+  quand le soleil est sous `SEUIL` degrés (-2 par défaut, `kmhi -e LAT LON`, même calcul que kmpower de
+  km01, `lieu.conf` pris dans `firmware/secrets/km03`). L'appli d'origine décide d'après l'exposition de
+  l'ISP, avec des seuils par capteur qu'on n'a pas relevés.
+- **LED** : bleue allumée quand le réseau est là, rouge sinon (comme ppsapp avec `led_enable`), rouge
+  pendant la sirène, clignotements pour accuser un appui ; éteintes avec « LED d'état » coupée et en veille.
+- **Boutons** : la puce Wi-Fi envoie la requête `04` à chaque appui sur le bouton (et réveille avec la
+  cause `0x01`) → événement `appui`. Le bouton reset du T31 (bit 0) est suivi par `kmhi -d` : appui court
+  → mode maintenance marche/arrêt (2 clignotements bleus : marche, rouges : arrêt) ; 3 s ou plus (comme
+  l'appli d'origine) ou requête `01` de la puce → réglages d'usine de ce firmware (fichiers de réglage
+  effacés, `mqtt.conf` et `lieu.conf` gardés, 5 clignotements rouges). Marche/arrêt : géré par la puce
+  Wi-Fi elle-même, Linux ne reçoit rien à notre connaissance. **Appuis réels pas encore vérifiés sur
+  place** (simulés en écrivant les compteurs de `/tmp/km`).
+- **Arrachement** : requête `1c` (octet 8 = état) et cause du réveil `0x20`.
+- Compteurs de `kmhi -d` dans `/tmp/km` : `rCMD` (« nombre octet » par requête de la puce : `r05` PIR,
+  `r04` bouton, `r01` reset, `r1c` arrachement) et `boutonN` (« nombre durée_ms »).
+
+## Photo
+
+`kmimp -j FICHIER` ajoute un canal JPEG à l'encodeur (profil `4 << 24`, QP fixe 25, comme les exemples
+Ingenic) : une photo 2 s après le début de chaque flux, puis à chaque `/tmp/km/photo_demande`. La
+surveillance de `local.sh` l'envoie retenue sur `km03/photo` (entité caméra « Photo », comme km01). Sans
+flux en cours, « Prendre une photo » lance `kmimp` 5 s. Vérifié le 16/12/2026 (2304x1296, ~90 Ko, avec
+l'horodatage).
+
 ## Reste à faire
 
-- Vérifier sur place le réveil par le bouton (cause `0x01`).
-- Photo au réveil (comme km01/km02).
+- Vérifier sur place les boutons (appui, reset court et long, marche/arrêt) et les couleurs des LED.
+- Sensibilité PIR (commande `15` {03, sens, impulsion}) : la table niveau → valeurs dépend du modèle
+  dans ppsapp, pas encore identifiée pour le Snap B38T ; faux réveils PIR.
+- Comme km01 encore absent : clips sur carte SD, éveil continu au soleil / mode économie, charge et
+  alimentation USB, page web.
 - Place : la partition `cfg` (448 Ko) est presque pleine ; `kmpub` (111 Ko, statique) est le plus gros.
 - Mettre `local.sh` et les programmes dans la partition app (image v0.2) une fois stabilisés.

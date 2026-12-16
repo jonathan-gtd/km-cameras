@@ -9,6 +9,13 @@
  *                                              Au lancement : infos de démarrage (commande 24), écrites en JSON
  *                                              dans /tmp/km/bootinfo.
  *   kmhi -n [SERVEUR]                          met l'horloge à l'heure par SNTP (défaut : la passerelle).
+ *   kmhi -l N [0|1]                            LED N (0, 1) de la carte : allume, éteint ou lit (/dev/strnio)
+ *   kmhi -e LAT LON [SEUIL]                    « 1 » s'il fait nuit (soleil sous SEUIL degrés, -2 par défaut)
+ *                                              ou « 0 », puis la hauteur du soleil (calcul de kmpower)
+ *   kmhi -b                                    affiche les appuis sur les boutons du T31 (essai)
+ *
+ * Le démon compte aussi les requêtes de la puce (/tmp/km/rCMD) et les appuis sur les boutons du T31
+ * (/tmp/km/boutonN), voir compte() et suivre_boutons().
  *
  * Trame (relevée avec strace sur ppsapp, voir docs/km03-keepalive.md) :
  *   en-tête netlink (type 0, port PID ; ppsapp utilise 1100)
@@ -24,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -143,16 +151,118 @@ static double maintenant(void)
 	return t.tv_sec + t.tv_nsec / 1e9;
 }
 
-/* PIR : nombre de détections depuis le lancement, dans /tmp/km/pir (lu par local.sh) */
-static void pir(unsigned long n)
+/* Trigonométrie réduite pour la hauteur du soleil (sans libm statique : ~20 Ko de moins dans la
+ * partition cfg, presque pleine) ; précision bien meilleure que 0,1 degré. */
+#define PI 3.14159265358979
+static double sin_(double x)
 {
+	x -= 2 * PI * (long)(x / (2 * PI));
+	if (x > PI) x -= 2 * PI;
+	if (x < -PI) x += 2 * PI;
+	if (x > PI / 2) x = PI - x;
+	if (x < -PI / 2) x = -PI - x;
+	double x2 = x * x, t = x, r = x;
+	for (int i = 1; i < 10; i++)
+		t *= -x2 / ((2 * i) * (2 * i + 1)), r += t;
+	return r;
+}
+static double cos_(double x) { return sin_(x + PI / 2); }
+static double atan_(double x)
+{
+	if (x > 1) return PI / 2 - atan_(1 / x);
+	if (x < -1) return -PI / 2 - atan_(1 / x);
+	if (x > 0.4142 || x < -0.4142) /* atan x = 2 atan(x / (1 + sqrt(1 + x²))) */
+	{
+		double y = 1 + x * x, r = y;
+		for (int i = 0; i < 30; i++) r = (r + y / r) / 2;
+		return 2 * atan_(x / (1 + r));
+	}
+	double x2 = x * x, t = x, r = x;
+	for (int i = 1; i < 30; i++)
+		t *= -x2, r += t / (2 * i + 1);
+	return r;
+}
+static double atan2_(double y, double x)
+{
+	if (x > 0) return atan_(y / x);
+	if (x < 0) return atan_(y / x) + (y >= 0 ? PI : -PI);
+	return y > 0 ? PI / 2 : -PI / 2;
+}
+static double asin_(double x)
+{
+	double c = 1 - x * x, r = c > 0 ? c : 1e-12;
+	for (int i = 0; i < 40; i++) r = (r + c / r) / 2;
+	return c <= 0 ? (x > 0 ? PI / 2 : -PI / 2) : atan_(x / r);
+}
+
+/* Requête de la puce (55 01, commande CMD) : compteur et octet 8 (données) dans /tmp/km/rCMD, lus par
+ * local.sh. Commandes relevées dans ppsapp (apps/pps_syslink_msg.c) : 01 reset, 04 appui sur le bouton,
+ * 05 PIR (toutes les ~3 s tant qu'il voit du mouvement), 0a état du réseau, 1c arrachement (octet 8 = état),
+ * 25 maintien de kmcloud. */
+static void compte(const char *nom, unsigned long n, int v)
+{
+	char f[40], g[40];
 	mkdir("/tmp/km", 0755);
-	FILE *f = fopen("/tmp/km/pir.n", "w");
-	if (!f)
+	snprintf(f, sizeof(f), "/tmp/km/%s.n", nom);
+	snprintf(g, sizeof(g), "/tmp/km/%s", nom);
+	FILE *o = fopen(f, "w");
+	if (!o)
 		return;
-	fprintf(f, "%lu\n", n);
-	fclose(f);
-	rename("/tmp/km/pir.n", "/tmp/km/pir");
+	fprintf(o, "%lu %d\n", n, v);
+	fclose(o);
+	rename(f, g);
+}
+
+/* /dev/strnio (pilote de la carte, comme ppsapp, arch/.../pps_plat_strnio.c) : LED et boutons câblés au T31.
+ *   ioctl 0x80044c02 {n° de LED, 0|1} : allume ou éteint ; 0x40044c01 {n°, état} : lit
+ *   ioctl 0x40044202 {masque} : boutons enfoncés (bit 0 « reset », 1 « axp228 », 2 « doorbell ») */
+static int strnio(void)
+{
+	static int fd = -2;
+	if (fd == -2)
+		fd = open("/dev/strnio", O_RDWR);
+	return fd;
+}
+
+static int led(int n, int v)
+{
+	struct { int n, v; } a = { n, v };
+	if (strnio() < 0)
+		return -1;
+	if (v >= 0)
+		return ioctl(strnio(), 0x80044c02, &a);
+	a.v = 0;
+	return ioctl(strnio(), 0x40044c01, &a) ? -1 : (a.v & 0xff);
+}
+
+static int boutons(void)
+{
+	unsigned m = 0;
+	if (strnio() < 0 || ioctl(strnio(), 0x40044202, &m))
+		return 0;
+	return m;
+}
+
+/* Boutons du T31 : à chaque relâchement, /tmp/km/boutonN = « nombre durée_ms ». */
+static void suivre_boutons(double t)
+{
+	static unsigned avant;
+	static double debut[8];
+	static unsigned long nb[8];
+	unsigned m = boutons();
+	for (int i = 0; i < 8; i++) {
+		unsigned b = 1u << i;
+		if ((m & b) && !(avant & b))
+			debut[i] = t, printf("%.1f bouton %d enfoncé\n", t, i);
+		if (!(m & b) && (avant & b)) {
+			char nom[16];
+			int ms = (int)((t - debut[i]) * 1000);
+			snprintf(nom, sizeof(nom), "bouton%d", i);
+			compte(nom, ++nb[i], ms);
+			printf("%.1f bouton %d relâché (%d ms)\n", t, i, ms);
+		}
+	}
+	avant = m;
 }
 
 /* Démon : ce que fait ppsapp vis-à-vis de la puce pour que le T31 reste alimenté. */
@@ -175,7 +285,7 @@ static int demon(int chien)
 		perror("netlink");
 		return 1;
 	}
-	struct timeval tv = { .tv_usec = 300000 };
+	struct timeval tv = { .tv_usec = 100000 };
 	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 	signal(SIGUSR1, sur_usr1);
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -183,7 +293,7 @@ static int demon(int chien)
 	double vu = 0, maintien = 0, bat = 0;
 	unsigned long battements = 0;
 	unsigned char seq24 = 0;
-	unsigned long pirs = 0;
+	unsigned long req[256] = { 0 };
 	int infos = 0; /* infos de démarrage : demandées au lancement, redemandées sans réponse */
 	double demande = -10;
 	for (;;) {
@@ -215,6 +325,7 @@ static int demon(int chien)
 			seq++;
 			veille = 0;
 		}
+		suivre_boutons(t);
 		unsigned char buf[512];
 		int n = recv(s, buf, sizeof(buf), 0);
 		if (n < NLMSG_HDRLEN + 8)
@@ -233,8 +344,11 @@ static int demon(int chien)
 			bootinfo(e + 16);
 			infos = 1;
 		}
-		if (e[1] == 0x01 && ne >= 16 && e[10] == 0x05) /* PIR (caméra allumée) : toutes les ~3 s tant qu'il voit du mouvement */
-			pir(++pirs);
+		if (e[1] == 0x01 && ne >= 16) { /* requête de la puce : compteur par commande */
+			char nom[8];
+			snprintf(nom, sizeof(nom), "r%02x", e[10]);
+			compte(nom, ++req[e[10]], ne > 16 ? e[16] : -1);
+		}
 		if (e[1] == 0x01 && ne <= (int)sizeof(buf) - NLMSG_HDRLEN) { /* requête de la puce : écho en 55 02, octet 4 = 1 */
 			e[1] = 0x02;
 			e[4] = 0x01;
@@ -250,6 +364,38 @@ int main(int argc, char **argv)
 		return demon(argc > 2 && !strcmp(argv[2], "-w"));
 	if (argc > 1 && !strcmp(argv[1], "-n"))
 		return heure_ntp(argc > 2 ? argv[2] : NULL);
+	if (argc > 2 && !strcmp(argv[1], "-l")) { /* LED : kmhi -l N [0|1] */
+		int r = led(atoi(argv[2]), argc > 3 ? atoi(argv[3]) : -1);
+		if (r < 0) {
+			perror("/dev/strnio");
+			return 1;
+		}
+		if (argc <= 3)
+			printf("%d\n", r);
+		return 0;
+	}
+	if (argc > 3 && !strcmp(argv[1], "-e")) { /* kmhi -e LAT LON [SEUIL] : « NUIT HAUTEUR » (calcul de kmpower) */
+		double la = atof(argv[2]) * PI / 180, lo = atof(argv[3]), seuil = argc > 4 ? atof(argv[4]) : -2;
+		double d = (double)time(NULL) / 86400 - 10957.5, r = PI / 180;
+		double g = (357.529 + 0.98560028 * d) * r, q = 280.459 + 0.98564736 * d;
+		double L = (q + 1.915 * sin_(g) + 0.020 * sin_(2 * g)) * r, e = (23.439 - 0.00000036 * d) * r;
+		double ra = atan2_(cos_(e) * sin_(L), cos_(L)), dec = asin_(sin_(e) * sin_(L));
+		double gmst = 18.697374558 + 24.06570982441908 * d, ha = (gmst * 15 + lo) * r - ra;
+		double h = asin_(sin_(la) * sin_(dec) + cos_(la) * cos_(dec) * cos_(ha)) / r;
+		printf("%d %.1f\n", h < seuil, h);
+		return 0;
+	}
+	if (argc > 1 && !strcmp(argv[1], "-b")) { /* boutons, en continu (essai) */
+		setvbuf(stdout, NULL, _IOLBF, 0);
+		if (strnio() < 0) {
+			perror("/dev/strnio");
+			return 1;
+		}
+		for (;;) {
+			suivre_boutons(maintenant());
+			usleep(100000);
+		}
+	}
 
 	int pid = 1101, a = 1, seq16 = -1;
 	for (;;) {

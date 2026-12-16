@@ -2,11 +2,16 @@
  * kmimp : capture vidéo de km03 (Ingenic T31Z, capteur sc3338) par libimp, flux H.264 brut (Annex B).
  *
  *   kmimp [-o FICHIER] [-r rtsp://HÔTE:PORT/NOM] [-t SECONDES] [-l LARGEUR -h HAUTEUR] [-f IPS] [-b KBPS]
- *         [-s ÉCHELLE]
+ *         [-s ÉCHELLE] [-j PHOTO.jpg]
  *
  * Horodatage incrusté en haut à gauche (heure locale), police agrandie ÉCHELLE fois (défaut 3, 0 : sans).
  * -r publie le flux vers un serveur RTSP qui accepte les flux poussés (go2rtc). Sans -o ni -r, le flux
- * part sur la sortie standard. ppsapp doit être arrêté (il tient l'ISP) et `kmhi -d`
+ * part sur la sortie standard.
+ * -j : photo JPEG (2e canal de l'encodeur, comme les exemples Ingenic) écrite dans PHOTO.jpg 2 s après le
+ * début, puis à chaque fois que /tmp/km/photo_demande apparaît (effacé une fois la photo prise).
+ * Vision nocturne : le contenu de /tmp/km/nuit (1 nuit, 0 ou absent jour), relu chaque seconde, commande le
+ * filtre infrarouge, les LED infrarouges (/dev/strnio, comme libppsmedia) et le mode nuit de l'ISP (noir
+ * et blanc) ; tout est remis en mode jour à la fin. ppsapp doit être arrêté (il tient l'ISP) et `kmhi -d`
  * doit tourner, sinon la puce Wi-Fi coupe l'alimentation.
  */
 #include <signal.h>
@@ -16,6 +21,7 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include "imp.h"
 #include "rtsp.h"
 
@@ -39,6 +45,8 @@ struct fs_attr {
 };
 
 #define PROFIL_AVC_MAIN 77
+#define PROFIL_JPEG (4 << 24)   /* IMP_ENC_TYPE_JPEG << 24 */
+#define RC_FIXQP 0
 #define RC_CBR 1
 
 static volatile int fin;
@@ -221,13 +229,95 @@ static void osd_heure(void)
 	osd_dessiner(txt);
 }
 
+/* Vision nocturne : filtre IR (ioctl 0x80045202 {0, 1 = retiré}) et LED infrarouges (0x80044602 {0, 1}) de
+ * /dev/strnio, mode de l'ISP (IMP_ISP_Tuning_SetISPRunningMode : 0 jour, 1 nuit), comme pps_media_ircut. */
+static void nuit_appliquer(int n)
+{
+	static int fd = -2;
+	struct { int a, v; } x = { 0, n };
+	if (fd == -2)
+		fd = open("/dev/strnio", O_RDWR);
+	if (fd >= 0 && n)
+		ioctl(fd, 0x80045202, &x);
+	int r = IMP_ISP_Tuning_SetISPRunningMode(n);
+	if (fd >= 0) {
+		ioctl(fd, 0x80044602, &x);
+		if (!n)
+			ioctl(fd, 0x80045202, &x);
+	}
+	fprintf(stderr, "kmimp : mode %s (ISP %d, strnio %s)\n", n ? "nuit" : "jour", r, fd >= 0 ? "ok" : "absent");
+}
+
+static void nuit_suivre(int forcer)
+{
+	static int avant = -1;
+	static time_t vu;
+	time_t t = time(NULL);
+	if (!forcer && t == vu)
+		return;
+	vu = t;
+	int n = 0, fd = open("/tmp/km/nuit", O_RDONLY);
+	if (fd >= 0) {
+		char c = '0';
+		if (read(fd, &c, 1) == 1)
+			n = c == '1';
+		close(fd);
+	}
+	if (n != avant || forcer)
+		nuit_appliquer(n);
+	avant = n;
+}
+
+/* Une image JPEG du canal 1 dans le fichier (écrit en .n puis renommé) */
+static void photo(const char *fichier)
+{
+	char tmp[256];
+	snprintf(tmp, sizeof(tmp), "%s.n", fichier);
+	if (IMP_Encoder_StartRecvPic(1)) {
+		fprintf(stderr, "kmimp : photo : StartRecvPic en échec\n");
+		return;
+	}
+	int ok = 0;
+	for (int essai = 0; essai < 3 && !ok; essai++) {
+		if (IMP_Encoder_PollingStream(1, 2000))
+			continue;
+		IMPEncoderStream s;
+		memset(&s, 0, sizeof(s));
+		if (IMP_Encoder_GetStream(1, &s, 1))
+			continue;
+		int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		size_t n = 0;
+		for (unsigned i = 0; fd >= 0 && i < s.packCount; i++) {
+			IMPEncoderPack *p = &s.pack[i];
+			uint32_t off = p->offset, l = p->length;
+			if (off + l <= s.streamSize) {
+				write(fd, (char *)s.virAddr + off, l);
+			} else {
+				uint32_t a = s.streamSize - off;
+				write(fd, (char *)s.virAddr + off, a);
+				write(fd, (char *)s.virAddr, l - a);
+			}
+			n += l;
+		}
+		IMP_Encoder_ReleaseStream(1, &s);
+		if (fd >= 0) {
+			close(fd);
+			ok = n > 0 && !rename(tmp, fichier);
+			fprintf(stderr, "kmimp : photo %s (%zu octets)\n", fichier, n);
+		}
+	}
+	IMP_Encoder_StopRecvPic(1);
+	if (!ok)
+		fprintf(stderr, "kmimp : photo en échec\n");
+}
+
 #define VERIFIER(appel) do { int r_ = (appel); if (r_) { fprintf(stderr, "kmimp : %s -> %d\n", #appel, r_); return 1; } } while (0)
 
 int main(int argc, char **argv)
 {
-	const char *sortie = NULL, *url = NULL;
+	const char *sortie = NULL, *url = NULL, *jpeg = NULL;
 	int duree = 0, l = 2304, h = 1296, ips = 15, kbps = 1500, echelle = 3, o;
-	while ((o = getopt(argc, argv, "o:r:t:l:h:f:b:s:")) != -1) {
+	while ((o = getopt(argc, argv, "o:r:t:l:h:f:b:s:j:")) != -1) {
 		switch (o) {
 		case 'o': sortie = optarg; break;
 		case 'r': url = optarg; break;
@@ -237,6 +327,7 @@ int main(int argc, char **argv)
 		case 'f': ips = atoi(optarg); break;
 		case 'b': kbps = atoi(optarg); break;
 		case 's': echelle = atoi(optarg); break;
+		case 'j': jpeg = optarg; break;
 		default:
 			fprintf(stderr, "usage : kmimp [-o FICHIER] [-r URL] [-t S] [-l L -h H] [-f IPS] [-b KBPS] [-s ÉCHELLE]\n");
 			return 2;
@@ -291,6 +382,17 @@ int main(int argc, char **argv)
 	VERIFIER(IMP_Encoder_SetDefaultParam(enc, PROFIL_AVC_MAIN, RC_CBR, l, h, ips, 1, ips * 2, 2, -1, kbps));
 	VERIFIER(IMP_Encoder_CreateChn(0, enc));
 	VERIFIER(IMP_Encoder_RegisterChn(0, 0));
+	if (jpeg) {
+		unsigned ja[0x100];
+		memset(ja, 0, sizeof(ja));
+		int a = IMP_Encoder_SetDefaultParam(ja, PROFIL_JPEG, RC_FIXQP, l, h, ips, 1, 0, 0, 25, 0);
+		int b = a ? -1 : IMP_Encoder_CreateChn(1, ja);
+		int c = b ? -1 : IMP_Encoder_RegisterChn(0, 1);
+		if (a || b || c) {
+			fprintf(stderr, "kmimp : photo : SetDefaultParam %d CreateChn %d RegisterChn %d, sans photo\n", a, b, c);
+			jpeg = NULL;
+		}
+	}
 
 	IMPCell src = { DEV_FS, 0, 0 }, osd = { DEV_OSD, OSD_GRP, 0 }, dst = { DEV_ENC, 0, 0 };
 	int avec_osd = echelle > 0;
@@ -314,8 +416,16 @@ int main(int argc, char **argv)
 
 	time_t debut = time(NULL);
 	unsigned images = 0, octets = 0;
+	nuit_suivre(1);
+	int photo_faite = 0;
 	while (!fin && (!duree || time(NULL) - debut < duree)) {
 		osd_heure();
+		nuit_suivre(0);
+		if (jpeg && ((!photo_faite && time(NULL) - debut >= 2) || !access("/tmp/km/photo_demande", F_OK))) {
+			unlink("/tmp/km/photo_demande");
+			photo(jpeg);
+			photo_faite = 1;
+		}
 		if (IMP_Encoder_PollingStream(0, 1000))
 			continue;
 		IMPEncoderStream s;
@@ -350,6 +460,7 @@ int main(int argc, char **argv)
 		images++;
 	}
 	fprintf(stderr, "kmimp : %u images, %u octets\n", images, octets);
+	nuit_appliquer(0);   /* LED infrarouges éteintes hors flux */
 	if (url)
 		rtsp_fermer();
 	if (fd > 1)

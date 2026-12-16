@@ -12,8 +12,11 @@
 # Fichiers à côté : « arret » (présent : on ne touche à rien, ppsapp reste), « duree » (secondes de
 # flux, 60 par défaut), « sans_pir » (présent : détecteur PIR coupé), « sans_osd » (présent : pas d'horodatage incrusté), « url » (rtsp://192.168.2.2:8554/km03 par défaut), « maint » (présent : la
 # caméra reste allumée après le flux), « sirene_duree », « sirene_son », « sirene_volume » (réglages de la
-# sirène), « mqtt.conf » (HOST, PORT, USER, PASS, TOPIC ; sans lui, pas de
-# MQTT). Busybox de km03 : ni grep, ni sed, ni cut, ni head ; tout est fait avec le shell.
+# sirène), photo : /tmp/km/photo.jpg (voir photo_demande), « ir » (vision nocturne : auto, marche, arret), « sans_led » (présent : LED éteintes),
+# « ntp » (serveur de temps, la passerelle par défaut), « reveils_pir » (compteur), « lieu.conf » (LAT, LON,
+# SEUIL : hauteur du soleil pour la vision nocturne automatique), « mqtt.conf » (HOST, PORT, USER, PASS,
+# TOPIC ; sans lui, pas de MQTT). Bouton reset du T31 : appui court = mode maintenance marche/arrêt, appui
+# de 3 s ou plus (ou « reset » de la puce) = réglages d'usine de ce firmware (les fichiers ci-dessus). Busybox de km03 : ni grep, ni sed, ni cut, ni head ; tout est fait avec le shell.
 C=/home/cfg/km
 L=/tmp/km.log
 log() { echo "$(date '+%F %T') local : $*" >> $L; }
@@ -21,6 +24,7 @@ log() { echo "$(date '+%F %T') local : $*" >> $L; }
 URL=$(cat $C/url 2>/dev/null); [ -n "$URL" ] || URL=rtsp://192.168.2.2:8554/km03
 duree() { DUREE=$(cat $C/duree 2>/dev/null); case "$DUREE" in ''|*[!0-9]*) DUREE=60 ;; esac; }
 duree
+E_OSD=3; [ -e $C/sans_osd ] && E_OSD=0   # échelle de l'horodatage (0 : sans)
 # réglages de la sirène : durée (s), son, volume de libimp
 sirene_reglages() {
   SDUREE=$(cat $C/sirene_duree 2>/dev/null); case "$SDUREE" in ''|*[!0-9]*) SDUREE=30 ;; esac
@@ -45,11 +49,39 @@ for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = ppsapp ] && kill -9 $
 log "ppsapp arrêté"
 $C/kmhi -d -w >> /tmp/kmhi.log 2>&1 &
 H=$!
-$C/kmhi -n >> $L 2>&1   # heure (passerelle) : sans elle, la caméra se croit en 2015
+$C/kmhi -n $(cat $C/ntp 2>/dev/null) >> $L 2>&1   # heure (passerelle par défaut) : sans elle, la caméra se croit en 2015
 # détecteur PIR de la puce (commande 16, {u32 1|0}, comme ppsapp) : sert au réveil et aux signaux
 # pendant le réveil ; autre identifiant netlink que kmhi -d pour recevoir la réponse
 pir_puce() { $C/kmhi -p 1101 16 $([ -e $C/sans_pir ] && echo 00000000 || echo 01000000) > /dev/null 2>&1 || log "PIR : commande refusée"; }
 pir_puce
+
+# LED de la carte (kmhi -l ; relevé dans ppsapp : 0 bleue, 1 rouge). Comme l'appli d'origine : bleue
+# allumée quand le réseau est là, rouge sinon ; toutes éteintes avec « sans_led » et pendant la veille.
+leds() { $C/kmhi -l 0 $1 > /dev/null 2>&1; $C/kmhi -l 1 $2 > /dev/null 2>&1; }
+led_etat() { if [ -e $C/sans_led ]; then leds 0 0; elif a_route; then leds 1 0; else leds 0 1; fi; }
+clignote() {   # clignote <n° de LED> <fois> : accusé d'un appui sur un bouton, puis état normal
+  [ -e $C/sans_led ] && return
+  n=0; while [ $n -lt $2 ]; do leds 0 0; sleep 0.2; $C/kmhi -l $1 1 > /dev/null 2>&1; sleep 0.2; n=$((n + 1)); done
+  led_etat
+}
+led_etat
+# vision nocturne : /tmp/km/nuit (1 ou 0), lu par kmimp (filtre IR, LED infrarouges, ISP noir et blanc) ;
+# en auto, selon la hauteur du soleil (comme km01) ; sans heure valable (avant 2025), jour
+nuit_calcul() {
+  MODE=$(cat $C/ir 2>/dev/null); N=0
+  case "$MODE" in
+    marche) N=1 ;;
+    arret) ;;
+    *) MODE=auto
+       if [ -r $C/lieu.conf ] && [ "$(date +%Y)" -ge 2025 ]; then
+         . $C/lieu.conf; set -- $($C/kmhi -e "$LAT" "$LON" "${SEUIL:--2}"); N=${1:-0}
+       fi ;;
+  esac
+  mkdir -p /tmp/km; echo $N > /tmp/km/nuit.n; mv /tmp/km/nuit.n /tmp/km/nuit
+}
+nuit_calcul
+etat_nuit() { [ "$(cat /tmp/km/nuit 2>/dev/null)" = 1 ] && echo ON || echo OFF; }
+mode_ir() { M=$(cat $C/ir 2>/dev/null); case "$M" in marche|arret) echo $M ;; *) echo auto ;; esac; }
 
 # ---- MQTT ----------------------------------------------------------------------------------------
 MQ=0
@@ -59,18 +91,49 @@ if [ -r $C/mqtt.conf ]; then . $C/mqtt.conf; MQ=1; fi
 # se reconnecte trop vite), messages retenus
 pub() { [ $MQ = 1 ] && $C/kmpub -l -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-$1" -q 1 -r; }
 T="	"
+# ev <type> : événement du bouton pour HA (entité event), non retenu, sur sa propre connexion
+NEV=0
+ev() {
+  NEV=$((NEV + 1))
+  [ $MQ = 1 ] && $C/kmpub -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-ev$NEV-$(date +%s)" -q 1 \
+    -t "$TOPIC/bouton" -m '{"event_type":"'"$1"'"}' > /dev/null 2>&1
+  log "bouton : $1"
+}
+# photo : kmimp -j écrit /tmp/km/photo.jpg 2 s après le début du flux et à chaque /tmp/km/photo_demande ;
+# la surveillance l'envoie (retenue) sur <TOPIC>/photo. Sans flux en cours, kmimp est lancé 5 s.
+photo_demande() {
+  if [ -n "$(pid_de kmimp)" ]; then touch /tmp/km/photo_demande
+  else LD_LIBRARY_PATH=/app/lib $C/kmimp -o /dev/null -t 5 -s $E_OSD -j /tmp/km/photo.jpg >> $L 2>&1 &
+  fi
+}
+photo_envoi() {
+  [ -e /tmp/km/photo.jpg ] || return
+  mv /tmp/km/photo.jpg /tmp/km/photo-envoi.jpg
+  [ $MQ = 1 ] && $C/kmpub -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-photo-$(date +%s)" -q 1 -r \
+    -t "$TOPIC/photo" -f /tmp/km/photo-envoi.jpg > /dev/null 2>&1 && log "photo envoyée"
+}
+# réglages publiés (retenus), après une commande ou au réveil
+reglages() {
+  echo "$TOPIC/pir$T$([ -e $C/sans_pir ] && echo OFF || echo ON)"
+  echo "$TOPIC/sirene_duree$T$SDUREE"
+  echo "$TOPIC/sirene_son$T$SSON"
+  echo "$TOPIC/sirene_volume$T$SVOL"
+  echo "$TOPIC/duree$T$DUREE"
+  echo "$TOPIC/maint$T$([ -e $C/maint ] && echo ON || echo OFF)"
+  echo "$TOPIC/osd$T$([ -e $C/sans_osd ] && echo OFF || echo ON)"
+  echo "$TOPIC/infrarouge/mode$T$(mode_ir)"
+  echo "$TOPIC/vision_nocturne$T$(etat_nuit)"
+  echo "$TOPIC/led$T$([ -e $C/sans_led ] && echo OFF || echo ON)"
+  echo "$TOPIC/ntp$T$(cat $C/ntp 2>/dev/null)"
+  echo "$TOPIC/pir_cnt$T$(cat $C/reveils_pir 2>/dev/null || echo 0)"
+}
 etat() {   # état publié (retenu) pour Home Assistant
   B=$($C/kmbat 2>/dev/null)
   {
     [ -n "$B" ] && echo "$TOPIC/power$T$B"
     echo "$TOPIC/duree$T$DUREE"
-    echo "$TOPIC/maint$T$([ -e $C/maint ] && echo ON || echo OFF)"
     echo "$TOPIC/flux$T$1"
-    echo "$TOPIC/osd$T$([ -e $C/sans_osd ] && echo OFF || echo ON)"
-    echo "$TOPIC/pir$T$([ -e $C/sans_pir ] && echo OFF || echo ON)"
-    echo "$TOPIC/sirene_duree$T$SDUREE"
-    echo "$TOPIC/sirene_son$T$SSON"
-    echo "$TOPIC/sirene_volume$T$SVOL"
+    reglages
     [ -r /tmp/km/bootinfo ] && echo "$TOPIC/demarrage$T$(cat /tmp/km/bootinfo)"
     echo "$FRIGATE_PREFIXE/$FRIGATE_CAMERA/enabled/set$T$1"
   } | pub "etat$1"
@@ -96,6 +159,16 @@ decouverte() {   # découverte Home Assistant, à chaque réveil (le courtier pe
     echo "$h/number/${TOPIC}_sirene_duree/config$T"'{"name":"Durée de la sirène","unique_id":"'$TOPIC'_sirene_duree","command_topic":"'$TOPIC'/sirene_duree/set","state_topic":"'$TOPIC'/sirene_duree","min":5,"max":300,"step":5,"unit_of_measurement":"s","mode":"box","retain":true,"entity_category":"config","icon":"mdi:timer-alert-outline",'"$D"'}'
     echo "$h/number/${TOPIC}_sirene_volume/config$T"'{"name":"Volume de la sirène","unique_id":"'$TOPIC'_sirene_volume","command_topic":"'$TOPIC'/sirene_volume/set","state_topic":"'$TOPIC'/sirene_volume","min":10,"max":120,"step":10,"mode":"slider","retain":true,"entity_category":"config","icon":"mdi:volume-high",'"$D"'}'
     echo "$h/select/${TOPIC}_sirene_son/config$T"'{"name":"Son de la sirène","unique_id":"'$TOPIC'_sirene_son","command_topic":"'$TOPIC'/sirene_son/set","state_topic":"'$TOPIC'/sirene_son","options":["police","pompiers","alerte"],"retain":true,"entity_category":"config","icon":"mdi:bullhorn",'"$D"'}'
+    echo "$h/camera/$TOPIC/config$T"'{"name":"Photo","unique_id":"'$TOPIC'_photo","topic":"'$TOPIC'/photo",'"$D"'}'
+    echo "$h/button/${TOPIC}_photo_btn/config$T"'{"name":"Prendre une photo","unique_id":"'$TOPIC'_snap","command_topic":"'$TOPIC'/snap/set","payload_press":"snap","retain":true,"icon":"mdi:camera",'"$D"'}'
+    # mêmes noms et identifiants que km01 : « Infrarouge » (mode) et « Vision nocturne » (état)
+    echo "$h/select/${TOPIC}_infrarouge/config$T"'{"name":"Infrarouge","unique_id":"'$TOPIC'_ir_mode","command_topic":"'$TOPIC'/infrarouge/set","state_topic":"'$TOPIC'/infrarouge/mode","options":["auto","marche","arret"],"retain":true,"icon":"mdi:weather-night",'"$D"'}'
+    echo "$h/binary_sensor/${TOPIC}_vision_nocturne/config$T"'{"name":"Vision nocturne","unique_id":"'$TOPIC'_vision_nocturne","state_topic":"'$TOPIC'/vision_nocturne","icon":"mdi:eye-circle-outline",'"$D"'}'
+    echo "$h/switch/${TOPIC}_led/config$T"'{"name":"LED d'"'"'état","unique_id":"'$TOPIC'_led","command_topic":"'$TOPIC'/led/set","state_topic":"'$TOPIC'/led","retain":true,"entity_category":"config","icon":"mdi:led-on",'"$D"'}'
+    echo "$h/event/${TOPIC}_bouton/config$T"'{"name":"Bouton","unique_id":"'$TOPIC'_bouton","state_topic":"'$TOPIC'/bouton","event_types":["appui","reset_court","reset_long","bouton1","bouton2"],"device_class":"button",'"$D"'}'
+    echo "$h/binary_sensor/${TOPIC}_arrachement/config$T"'{"name":"Arrachement","unique_id":"'$TOPIC'_arrachement","state_topic":"'$TOPIC'/arrachement","device_class":"tamper",'"$D"'}'
+    echo "$h/sensor/${TOPIC}_pir_cnt/config$T"'{"name":"Réveils PIR","unique_id":"'$TOPIC'_pir_cnt","state_topic":"'$TOPIC'/pir_cnt","state_class":"total_increasing","entity_category":"diagnostic","icon":"mdi:counter",'"$D"'}'
+    echo "$h/text/${TOPIC}_ntp/config$T"'{"name":"Serveur NTP","unique_id":"'$TOPIC'_ntp","command_topic":"'$TOPIC'/ntp/set","state_topic":"'$TOPIC'/ntp","max":64,"retain":true,"entity_category":"config","icon":"mdi:clock-check-outline",'"$D"'}'
     echo "$h/switch/${TOPIC}_maint/config$T"'{"name":"Mode maintenance","unique_id":"'$TOPIC'_maint","command_topic":"'$TOPIC'/maint/set","state_topic":"'$TOPIC'/maint","retain":true,"entity_category":"config","icon":"mdi:wrench-clock",'"$D"'}'
   } | pub ha
 }
@@ -109,20 +182,16 @@ commande() {   # commande <objet> <valeur>
     sirene_duree) case "$2" in ''|*[!0-9]*) ;; *) [ "$2" -ge 5 ] && [ "$2" -le 300 ] && echo "$2" > $C/sirene_duree.n && mv $C/sirene_duree.n $C/sirene_duree ;; esac ;;
     sirene_volume) case "$2" in ''|*[!0-9]*) ;; *) [ "$2" -ge 10 ] && [ "$2" -le 120 ] && echo "$2" > $C/sirene_volume.n && mv $C/sirene_volume.n $C/sirene_volume ;; esac ;;
     sirene_son) case "$2" in police|pompiers|alerte) echo "$2" > $C/sirene_son.n && mv $C/sirene_son.n $C/sirene_son ;; esac ;;
+    infrarouge|ir) case "$2" in auto) rm -f $C/ir ;; marche|arret) echo "$2" > $C/ir.n && mv $C/ir.n $C/ir ;; esac; nuit_calcul ;;
+    led) if [ "$2" = ON ]; then rm -f $C/sans_led; else touch $C/sans_led; fi; led_etat ;;
+    snap) photo_demande ;;
+    ntp) case "$2" in *[!A-Za-z0-9.:-]*) ;; '') rm -f $C/ntp ;; *) echo "$2" > $C/ntp.n && mv $C/ntp.n $C/ntp ;; esac ;;
     *) log "commande inconnue : $1 $2"; return ;;
   esac
   log "commande : $1 $2"
   duree
   sirene_reglages
-  {
-    echo "$TOPIC/pir$T$([ -e $C/sans_pir ] && echo OFF || echo ON)"
-    echo "$TOPIC/sirene_duree$T$SDUREE"
-    echo "$TOPIC/sirene_son$T$SSON"
-    echo "$TOPIC/sirene_volume$T$SVOL"
-    echo "$TOPIC/duree$T$DUREE"
-    echo "$TOPIC/maint$T$([ -e $C/maint ] && echo ON || echo OFF)"
-    echo "$TOPIC/osd$T$([ -e $C/sans_osd ] && echo OFF || echo ON)"
-  } | pub "cmd-$1"
+  reglages | pub "cmd-$1"
 }
 sirene() {   # sirene ON|OFF : son en boucle pendant la durée réglée, état publié au début et à la fin
   P=$(pid_de kmson)
@@ -131,39 +200,91 @@ sirene() {   # sirene ON|OFF : son en boucle pendant la durée réglée, état p
     sirene_reglages
     (
       echo "$TOPIC/sirene${T}ON" | pub sirene-on
+      [ -e $C/sans_led ] || leds 0 1   # LED rouge pendant la sirène
       LD_LIBRARY_PATH=/app/lib $C/kmson -v "$SVOL" -d "$SDUREE" "$(sirene_fichier)" >> $L 2>&1
+      led_etat
       echo "$TOPIC/sirene${T}OFF" | pub sirene-off
     ) &
   else
     [ -n "$P" ] && kill $P
   fi
 }
-# PIR : kmhi compte dans /tmp/km/pir les signaux de la puce (toutes les ~3 s tant qu'elle voit du
-# mouvement) ; mouvement ON au premier, OFF après 15 s sans signal ; réveil par le PIR : ON d'emblée.
-# État aussi dans /tmp/km/mouvement (prolongation du flux) ; republié toutes les 20 s (sans message,
-# le courtier coupe la connexion de kmpub au bout de 45 s).
-pir_veille() {
+# Surveillance pendant le réveil. kmhi -d compte les requêtes de la puce dans /tmp/km/rCMD (« nombre
+# octet ») et les appuis sur les boutons du T31 dans /tmp/km/boutonN (« nombre durée_ms ») :
+#   r05 PIR, toutes les ~3 s tant qu'il voit du mouvement : mouvement ON au premier, OFF après 15 s sans
+#       signal ; réveil par le PIR : ON d'emblée ; état aussi dans /tmp/km/mouvement (prolongation du flux)
+#   r04 appui sur le bouton de la puce -> événement « appui » ; r1c arrachement (octet = état) ;
+#   r01 « reset » de la puce, bouton0 (reset du T31) : voir reset_bouton
+# Vision nocturne recalculée chaque minute. Republié toutes les 20 s (sans message, le courtier coupe
+# la connexion de kmpub au bout de 45 s).
+champ() { set -- $(cat "$1" 2>/dev/null); echo "${1:-0} ${2:-0}"; }   # « nombre valeur », 0 0 si absent
+reset_bouton() {   # reset_bouton <durée_ms> : court = maintenance marche/arrêt, ≥ 3 s = réglages d'usine
+  if [ "$1" -ge 3000 ]; then
+    ev reset_long
+    log "réglages d'usine (bouton reset)"
+    rm -f $C/duree $C/sans_osd $C/sans_pir $C/sirene_duree $C/sirene_son $C/sirene_volume $C/ir \
+      $C/sans_led $C/ntp $C/maint
+    duree; sirene_reglages; pir_puce; nuit_calcul
+    clignote 1 5
+  else
+    ev reset_court
+    if [ -e $C/maint ]; then rm -f $C/maint; clignote 1 2; else touch $C/maint; clignote 0 2; fi
+  fi
+  reglages
+}
+surveille() {
   i=0; while [ $i -lt 6 ] && [ ! -r /tmp/km/bootinfo ]; do sleep 1; i=$((i + 1)); done
   B=$(cat /tmp/km/bootinfo 2>/dev/null); R=${B#*'"reveil":'}; R=${R%%,*}
   case "$R" in ''|*[!0-9]*) R=0 ;; esac
-  ETAT=OFF; CALME=99; DERN=0
-  [ $((R & 2)) != 0 ] && { ETAT=ON; CALME=0; log "réveil par le PIR"; }
+  ETAT=OFF; CALME=99; ARR=OFF
+  if [ -z "$DEJA" ]; then   # une seule fois par réveil (la boucle peut être relancée)
+    [ $((R & 2)) != 0 ] && { ETAT=ON; CALME=0; log "réveil par le PIR"
+      echo $(( $(cat $C/reveils_pir 2>/dev/null || echo 0) + 1 )) > $C/reveils_pir.n && mv $C/reveils_pir.n $C/reveils_pir
+      echo "$TOPIC/pir_cnt$T$(cat $C/reveils_pir)"; }
+    [ $((R & 1)) != 0 ] && { ev appui; clignote 0 3; }
+    [ $((R & 32)) != 0 ] && { ARR=ON; log "réveil par l'arrachement"; }
+  fi
+  set -- $(champ /tmp/km/r05); DPIR=$1
+  set -- $(champ /tmp/km/r04); D04=$1
+  set -- $(champ /tmp/km/r01); D01=$1
+  set -- $(champ /tmp/km/r1c); D1C=$1
+  set -- $(champ /tmp/km/bouton0); DB0=$1
+  set -- $(champ /tmp/km/bouton1); DB1=$1
+  set -- $(champ /tmp/km/bouton2); DB2=$1
+  echo "$TOPIC/arrachement$T$ARR"
+  TOUR=0; NUIT=$(etat_nuit)
   while [ ! -e /tmp/km/fin ]; do
-    N=$(cat /tmp/km/pir 2>/dev/null); [ -n "$N" ] || N=0
-    if [ "$N" != "$DERN" ]; then DERN=$N; CALME=0; else CALME=$((CALME + 1)); fi
+    set -- $(champ /tmp/km/r05)
+    if [ "$1" != "$DPIR" ]; then DPIR=$1; CALME=0; else CALME=$((CALME + 1)); fi
     A=$ETAT
     if [ $CALME -lt 15 ]; then ETAT=ON; else ETAT=OFF; fi
     [ "$ETAT" != "$A" ] && log "mouvement $ETAT"
     echo $ETAT > /tmp/km/mouvement
     { [ "$ETAT" != "$A" ] || [ $((CALME % 20)) = 0 ] || [ -z "$DEJA" ]; } && { DEJA=1; echo "$TOPIC/mouvement$T$ETAT"; }
+    set -- $(champ /tmp/km/r04); [ "$1" != "$D04" ] && { D04=$1; ev appui; clignote 0 3; }
+    set -- $(champ /tmp/km/bouton0); [ "$1" != "$DB0" ] && { DB0=$1; reset_bouton "$2"; }
+    set -- $(champ /tmp/km/r01); [ "$1" != "$D01" ] && { D01=$1; log "reset de la puce"; reset_bouton 3000; }
+    set -- $(champ /tmp/km/bouton1); [ "$1" != "$DB1" ] && { DB1=$1; ev bouton1; }
+    set -- $(champ /tmp/km/bouton2); [ "$1" != "$DB2" ] && { DB2=$1; ev bouton2; }
+    set -- $(champ /tmp/km/r1c)
+    if [ "$1" != "$D1C" ]; then
+      D1C=$1; if [ "$2" != 0 ]; then ARR=ON; else ARR=OFF; fi
+      log "arrachement $ARR"; echo "$TOPIC/arrachement$T$ARR"
+    fi
+    photo_envoi
+    TOUR=$((TOUR + 1))
+    if [ $((TOUR % 60)) = 0 ]; then
+      nuit_calcul; A=$NUIT; NUIT=$(etat_nuit)
+      [ "$NUIT" != "$A" ] && { log "infrarouge $NUIT"; echo "$TOPIC/vision_nocturne$T$NUIT"; }
+    fi
     sleep 1
   done
 }
 mkdir -p /tmp/km; rm -f /tmp/km/fin
 if [ $MQ = 1 ]; then
-  ( while [ ! -e /tmp/km/fin ]; do pir_veille | pub pir; sleep 2; done ) &
+  ( while [ ! -e /tmp/km/fin ]; do surveille | pub pir; DEJA=1; sleep 2; done ) &
 else
-  pir_veille > /dev/null &
+  surveille > /dev/null &
 fi
 
 if [ $MQ = 1 ]; then
@@ -187,14 +308,14 @@ fi
 
 # ---- flux ----------------------------------------------------------------------------------------
 log "flux $DUREE s vers $URL"
-E=3; [ -e $C/sans_osd ] && E=0   # échelle de l'horodatage (0 : sans)
-LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t "$DUREE" -s $E >> $L 2>&1
+E=$E_OSD
+LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t "$DUREE" -s $E -j /tmp/km/photo.jpg >> $L 2>&1
 log "fin du flux ($?)"
 # mouvement encore vu par le PIR : le flux continue, 30 s de plus à chaque fois, 5 min au plus
 EN_PLUS=0
 while [ "$(cat /tmp/km/mouvement 2>/dev/null)" = ON ] && [ $EN_PLUS -lt 300 ]; do
   log "mouvement : flux prolongé de 30 s"
-  LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t 30 -s $E >> $L 2>&1
+  LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t 30 -s $E -j /tmp/km/photo.jpg >> $L 2>&1
   EN_PLUS=$((EN_PLUS + 30))
 done
 [ $MQ = 1 ] && etat OFF
@@ -205,8 +326,9 @@ while [ -e $C/maint ]; do sleep 5; done
 i=0; while [ -n "$(pid_de kmson)" ] && [ $i -lt 300 ]; do sleep 1; i=$((i + 1)); done
 
 log "veille"
-touch /tmp/km/fin   # arrête la surveillance du PIR
+touch /tmp/km/fin   # arrête la surveillance (PIR, boutons)
 sleep 2
+leds 0 0
 [ -n "$S" ] && kill $S 2>/dev/null
 for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = kmpub ] && kill ${p#/proc/}; done
 sync

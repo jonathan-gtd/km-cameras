@@ -9,9 +9,9 @@ IP=${1:-192.168.2.37}
 SEC=$D/../firmware/secrets/km03
 K="ssh -o ConnectTimeout=5 -o ServerAliveInterval=3 -o ServerAliveCountMax=3 -o BatchMode=yes -i $HOME/.ssh/km01_ed25519 root@$IP"
 $K true || { echo "km03 ($IP) ne répond pas : la réveiller d'abord (bouton Réveiller de HA)" >&2; exit 1; }
-for f in "$D/bin/kmhi" "$D/bin/kmimp" "$D/bin/kmson" "$D/bin/kmbat" "$D/bin/kmpub" "$D/app/cfg/local.sh" "$SEC/mqtt.conf"; do
+for f in "$D/bin/kmhi" "$D/bin/kmimp" "$D/bin/kmson" "$D/bin/kmbat" "$D/bin/kmpub" "$D/app/cfg/local.sh" "$SEC/mqtt.conf" "$SEC/lieu.conf"; do
   [ -r "$f" ] || { echo "manque $f" >&2; exit 1; }
-  b=$(basename "$f"); m=755; [ "$b" = mqtt.conf ] && m=600
+  b=$(basename "$f"); m=755; case "$b" in mqtt.conf|lieu.conf) m=600 ;; esac
   # déjà identique : on n'écrit rien (la partition cfg n'a que quelques dizaines de Ko libres, et la
   # copie provisoire d'un gros fichier peut ne pas tenir)
   if $K "cat /home/cfg/km/$b 2>/dev/null" | cmp -s - "$f"; then echo "$b : inchangé"; continue; fi
