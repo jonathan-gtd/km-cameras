@@ -1,6 +1,6 @@
 # km03 : caméra solaire Meari/CloudEdge (Ingenic T31Z + Hi3861L)
 
-Boîtier semblable à km01/km02, plateforme différente : SoC **Ingenic T31Z** (MIPS, noyau 3.10), puce
+Modèle Meari « Snap B38T » (objectif fixe, sans moteurs), plateforme différente de km01/km02 : SoC **Ingenic T31Z** (MIPS, noyau 3.10), puce
 Wi-Fi **Hi3861L** en SDIO (elle garde la liaison et réveille le SoC), NOR 8 Mo, capteur **SmartSens
 sc3338** (2304×1296), jauge de batterie **CW2015**. Appli d'origine : `ppsapp` (Meari).
 
@@ -15,9 +15,9 @@ Le firmware d'origine reste en place ; on lui ajoute :
 | Chemin | Rôle |
 |---|---|
 | `app/km/start` | lanceur de la partition app (SSH, tunnel, `local.sh`) |
-| `app/cfg/local.sh` | à chaque réveil : MQTT, flux vers go2rtc/Frigate, puis coupure |
-| `src/kmhi.c` | dialogue netlink avec la puce Wi-Fi : battement (sans lui, coupure en ~10 s), chien de garde, ordre de veille, infos de démarrage (cause du réveil, signal Wi-Fi), heure par SNTP (`-n`) |
-| `src/kmimp/` | capture sc3338 et encodage H.264 par `libimp` de la caméra, horodatage incrusté (OSD), publication RTSP |
+| `app/cfg/local.sh` | à chaque réveil : MQTT, PIR, sirène, flux vers go2rtc/Frigate (prolongé tant qu'il y a du mouvement), puis coupure |
+| `src/kmhi.c` | dialogue netlink avec la puce Wi-Fi : battement (sans lui, coupure en ~10 s), chien de garde, ordre de veille, infos de démarrage (cause du réveil, signal Wi-Fi), signaux PIR, heure par SNTP (`-n`) |
+| `src/kmimp/` | capture sc3338 et encodage H.264 par `libimp` de la caméra, horodatage incrusté (OSD), publication RTSP ; `kmson.c` : son sur le haut-parleur (sirène) |
 | `src/kmbat/` | jauge CW2015 en I2C (lecture seule) |
 | `src/kmtap/` | bibliothèque `LD_PRELOAD` qui journalise les appels `IMP_*` de `ppsapp` (étude) |
 | `br2/km03_defconfig` | Buildroot : chaîne uClibc MIPS, busybox, dropbear, strace statiques |

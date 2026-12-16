@@ -80,4 +80,32 @@ int IMP_OSD_SetGrpRgnAttr(int h, int grp, IMPOSDGrpRgnAttr *attr);
 int IMP_OSD_Start(int grp);
 int IMP_OSD_ShowRgn(int h, int grp, int show);
 int IMP_OSD_UpdateRgnAttrData(int h, void *data);
+
+/* sortie audio (relevé dans libppsmedia : pps_media_ao_*, FUN_00043704 et FUN_000426c0) */
+typedef struct {
+	int samplerate;           /* 8000 */
+	int bitwidth;             /* 16 */
+	int soundmode;            /* 1 = mono */
+	int frmNum;               /* trames en file */
+	int numPerFrm;            /* échantillons par trame */
+	int chnCnt;
+} IMPAudioIOAttr;
+typedef struct {
+	int bitwidth;
+	int soundmode;
+	void *virAddr;
+	uint32_t phyAddr;
+	int64_t timeStamp;
+	int seq;
+	int len;                  /* octets */
+} IMPAudioFrame;
+int IMP_AO_SetPubAttr(int dev, IMPAudioIOAttr *attr);
+int IMP_AO_Enable(int dev);
+int IMP_AO_EnableChn(int dev, int chn);
+int IMP_AO_SetVol(int dev, int chn, int vol);
+int IMP_AO_SendFrame(int dev, int chn, IMPAudioFrame *frm, int bloquant);
+int IMP_AO_FlushChnBuf(int dev, int chn);
+int IMP_AO_ClearChnBuf(int dev, int chn);
+int IMP_AO_DisableChn(int dev, int chn);
+int IMP_AO_Disable(int dev);
 #endif

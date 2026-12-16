@@ -66,6 +66,6 @@ __pycache__/
 !/km03/tools/
 !/km03/src/
 /km03/src/kmimp/kmimp
+/km03/src/kmimp/kmson
 /km03/src/kmimp/*.o
 /km03/src/kmtap/*.so
-!/kmcloud/

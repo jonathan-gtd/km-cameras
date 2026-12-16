@@ -143,6 +143,18 @@ static double maintenant(void)
 	return t.tv_sec + t.tv_nsec / 1e9;
 }
 
+/* PIR : nombre de détections depuis le lancement, dans /tmp/km/pir (lu par local.sh) */
+static void pir(unsigned long n)
+{
+	mkdir("/tmp/km", 0755);
+	FILE *f = fopen("/tmp/km/pir.n", "w");
+	if (!f)
+		return;
+	fprintf(f, "%lu\n", n);
+	fclose(f);
+	rename("/tmp/km/pir.n", "/tmp/km/pir");
+}
+
 /* Démon : ce que fait ppsapp vis-à-vis de la puce pour que le T31 reste alimenté. */
 static int demon(int chien)
 {
@@ -171,6 +183,7 @@ static int demon(int chien)
 	double vu = 0, maintien = 0, bat = 0;
 	unsigned long battements = 0;
 	unsigned char seq24 = 0;
+	unsigned long pirs = 0;
 	int infos = 0; /* infos de démarrage : demandées au lancement, redemandées sans réponse */
 	double demande = -10;
 	for (;;) {
@@ -220,6 +233,8 @@ static int demon(int chien)
 			bootinfo(e + 16);
 			infos = 1;
 		}
+		if (e[1] == 0x01 && ne >= 16 && e[10] == 0x05) /* PIR (caméra allumée) : toutes les ~3 s tant qu'il voit du mouvement */
+			pir(++pirs);
 		if (e[1] == 0x01 && ne <= (int)sizeof(buf) - NLMSG_HDRLEN) { /* requête de la puce : écho en 55 02, octet 4 = 1 */
 			e[1] = 0x02;
 			e[4] = 0x01;
