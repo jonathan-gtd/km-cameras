@@ -96,10 +96,13 @@ en_charge() { [ "$ALIM" = 1 ] || [ "$ALIM" = 2 ] || [ "$ALIM" = 3 ]; }
 # mode économie (comme km01) : batterie sous 3650 mV sans charge ; plus de sirène (sauf maintenance),
 # de flux prolongé ni d'éveil continu
 economie() { batterie; [ "$VOLT" -gt 0 ] && [ "$VOLT" -lt 3650 ] && ! en_charge; }
-hauteur_soleil() {
-  SOLH=-90
+hauteur_soleil() {   # SOLH : hauteur du soleil (degrés entiers) ; MONTE=1 avant midi solaire (soleil qui monte)
+  SOLH=-90; MONTE=1
   if [ -r $C/lieu.conf ] && [ "$(date +%Y)" -ge 2025 ]; then
     . $C/lieu.conf; set -- $($C/kmhi -e "$LAT" "$LON"); SOLH=${2%.*}; case "$SOLH" in ''|-) SOLH=0 ;; esac
+    # midi solaire ≈ 12 h UTC - 4 min par degré de longitude est (à un quart d'heure près)
+    LO=${LON%.*}; case "$LO" in ''|-) LO=0 ;; esac
+    [ $(( $(date +%s) % 86400 )) -lt $(( 43200 - LO * 240 )) ] || MONTE=0
   fi
 }
 # carte SD : clips H.264 bruts (lisibles par VLC, ffmpeg) dans km03/AAAAMMJJ-HHMMSS.h264, un par flux ;
@@ -126,17 +129,21 @@ clip() {   # options de kmimp pour un clip sur la carte (vide sans carte), aprè
   done
   echo "-o $SD/$TOPIC/$(date +%Y%m%d-%H%M%S).h264"
 }
-# éveil continu au soleil (comme km01 0.14.3) : entrée si l'option est active, batterie ≥ bat_eveil %
-# (en charge ou non) et soleil ≥ soleil_eveil degrés ; sortie sous bat_veille % ou soleil_veille degrés, en mode économie
-# ou si l'option est coupée. continu_ok entree|maintien
+# éveil continu au soleil (comme km01 0.14.6) : entrée si l'option est active, batterie ≥ bat_eveil % (en charge
+# ou non ; tenue jusqu'à bat_veille %) et soleil au-dessus du seuil du moment : soleil_eveil le matin (-10 =
+# 10° avant le lever), soleil_veille l'après-midi (-5 = 5° après le coucher) ; veille aussi en mode économie
+# ou option coupée. continu_ok entree|maintien
 continu_ok() {
   [ -e $C/soleil ] || return 1
   economie && return 1
   hauteur_soleil
+  # seuil du soleil : celui du matin quand il monte, celui du soir quand il descend
+  if [ $MONTE = 1 ]; then S=$(reglage soleil_eveil 10); else S=$(reglage soleil_veille 5); fi
   if [ "$1" = entree ]; then
-    [ $PCT -ge $(reglage bat_eveil 90) ] && [ $SOLH -ge $(reglage soleil_eveil 10) ]
+    [ $PCT -ge $(reglage bat_eveil 90) ] && [ $SOLH -ge $S ]
   else
-    [ $PCT -ge $(reglage bat_veille 75) ] && [ $SOLH -ge $(reglage soleil_veille 5) ]
+    BV=$(reglage bat_veille 75); BE=$(reglage bat_eveil 90); [ $BV -gt $BE ] && BV=$BE
+    [ $PCT -ge $BV ] && [ $SOLH -ge $S ]
   fi
 }
 
@@ -189,6 +196,11 @@ reglages() {
   echo "$TOPIC/sd$T$([ -e $C/sans_sd ] && echo OFF || echo ON)"
   alim_etat
 }
+releve() {   # relevé régulier : batterie, signal Wi-Fi (réponse de la puce au maintien), dernier contact
+  B=$($C/kmbat 2>/dev/null); [ -n "$B" ] && echo "$TOPIC/power$T$B"
+  set -- $(cat /tmp/km/puce 2>/dev/null); [ -n "$4" ] && [ "$4" != 0 ] && echo "$TOPIC/rssi$T$4"
+  echo "$TOPIC/vu$T$(date +%s)"
+}
 alim_etat() {   # charge et mode économie
   if economie; then E2=ON; else E2=OFF; fi
   echo "$TOPIC/alim$T$ALIM"
@@ -196,13 +208,15 @@ alim_etat() {   # charge et mode économie
   echo "$TOPIC/sd_libre$T$(sd_libre)"
 }
 etat() {   # état publié (retenu) pour Home Assistant
-  B=$($C/kmbat 2>/dev/null)
+  B=$($C/kmbat 2>/dev/null); BI=$(cat /tmp/km/bootinfo 2>/dev/null)
   {
     [ -n "$B" ] && echo "$TOPIC/power$T$B"
+    echo "$TOPIC/vu$T$(date +%s)"
+    R_=${BI#*'"rssi":'}; R_=${R_%%[,\}]*}; [ "$R_" != "$BI" ] && [ -n "$R_" ] && echo "$TOPIC/rssi$T$R_"
     echo "$TOPIC/duree$T$DUREE"
     echo "$TOPIC/flux$T$1"
     reglages
-    [ -r /tmp/km/bootinfo ] && echo "$TOPIC/demarrage$T$(cat /tmp/km/bootinfo)"
+    [ -n "$BI" ] && echo "$TOPIC/demarrage$T$BI"
     echo "$FRIGATE_PREFIXE/$FRIGATE_CAMERA/enabled/set$T$1"
   } | pub "etat$1"
   log "état publié ($1) $B"
@@ -219,7 +233,8 @@ decouverte() {   # découverte Home Assistant, à chaque réveil (le courtier pe
     # infos de démarrage données par la puce Wi-Fi ; cause du réveil en bits (relevé dans ppsapp) :
     # 0x02 PIR, 0x01 bouton, 0x20 arrachement, 0x08 à distance (kmcloud)
     echo "$h/sensor/${TOPIC}_reveil/config$T"'{"name":"Cause du réveil","unique_id":"'$TOPIC'_reveil","state_topic":"'$TOPIC'/demarrage","value_template":"{% set r = value_json.reveil | int %}{{ '"'"'mouvement (PIR)'"'"' if r | bitwise_and(2) else '"'"'bouton'"'"' if r | bitwise_and(1) else '"'"'arrachement'"'"' if r | bitwise_and(32) else '"'"'à distance'"'"' if r | bitwise_and(8) else '"'"'code '"'"' ~ r }}","icon":"mdi:alarm",'"$D"'}'
-    echo "$h/sensor/${TOPIC}_rssi/config$T"'{"name":"Signal Wi-Fi","unique_id":"'$TOPIC'_rssi","state_topic":"'$TOPIC'/demarrage","value_template":"{{ value_json.rssi }}","unit_of_measurement":"dBm","device_class":"signal_strength","state_class":"measurement","entity_category":"diagnostic",'"$D"'}'
+    echo "$h/sensor/${TOPIC}_rssi/config$T"'{"name":"Signal Wi-Fi","unique_id":"'$TOPIC'_rssi","state_topic":"'$TOPIC'/rssi","unit_of_measurement":"dBm","device_class":"signal_strength","state_class":"measurement","entity_category":"diagnostic",'"$D"'}'
+    echo "$h/sensor/${TOPIC}_vu/config$T"'{"name":"Dernier contact","unique_id":"'$TOPIC'_vu","state_topic":"'$TOPIC'/vu","value_template":"{{ value | int | timestamp_local }}","device_class":"timestamp","entity_category":"diagnostic","icon":"mdi:clock-check-outline",'"$D"'}'
     echo "$h/sensor/${TOPIC}_batpuce/config$T"'{"name":"Batterie (selon la puce)","unique_id":"'$TOPIC'_batpuce","state_topic":"'$TOPIC'/demarrage","value_template":"{{ value_json.batterie_pct }}","unit_of_measurement":"%","state_class":"measurement","entity_category":"diagnostic","icon":"mdi:battery-outline",'"$D"'}'
     echo "$h/switch/${TOPIC}_pir/config$T"'{"name":"Détection PIR","unique_id":"'$TOPIC'_pir","command_topic":"'$TOPIC'/pir/set","state_topic":"'$TOPIC'/pir","retain":true,"icon":"mdi:motion-sensor",'"$D"'}'
     echo "$h/binary_sensor/${TOPIC}_mouvement/config$T"'{"name":"Mouvement (PIR)","unique_id":"'$TOPIC'_mouvement","state_topic":"'$TOPIC'/mouvement","device_class":"motion",'"$D"'}'
@@ -263,6 +278,7 @@ commande() {   # commande <objet> <valeur>
     infrarouge|ir) case "$2" in auto) rm -f $C/ir ;; marche|arret) echo "$2" > $C/ir.n && mv $C/ir.n $C/ir ;; esac; nuit_calcul ;;
     led) if [ "$2" = ON ]; then rm -f $C/sans_led; else touch $C/sans_led; fi; led_etat ;;
     snap) photo_demande ;;
+    releve) touch /tmp/km/releve ;;   # ce réveil ne sert qu'au relevé : pas de flux (voir plus bas)
     sd) if [ "$2" = ON ]; then rm -f $C/sans_sd; else touch $C/sans_sd; fi ;;   # au prochain flux
     soleil) if [ "$2" = ON ]; then touch $C/soleil; else rm -f $C/soleil; fi ;;
     bat_eveil|bat_veille|soleil_eveil|soleil_veille)
@@ -356,6 +372,7 @@ surveille() {
     fi
     photo_envoi
     TOUR=$((TOUR + 1))
+    [ $((TOUR % 300)) = 0 ] && releve
     if [ $((TOUR % 60)) = 0 ]; then
       alim_etat
       nuit_calcul; A=$NUIT; NUIT=$(etat_nuit)
@@ -365,7 +382,7 @@ surveille() {
   done
 }
 sd_monter
-mkdir -p /tmp/km; rm -f /tmp/km/fin
+mkdir -p /tmp/km; rm -f /tmp/km/fin /tmp/km/releve
 if [ $MQ = 1 ]; then
   ( while [ ! -e /tmp/km/fin ]; do surveille | pub pir; DEJA=1; sleep 2; done ) &
 else
@@ -386,16 +403,24 @@ if [ $MQ = 1 ]; then
     done
   ) &
   S=$!
-  sleep 2          # laisse arriver les commandes retenues (durée, maintenance) avant le flux
+  sleep 2          # laisse arriver les commandes retenues (durée, maintenance, relevé) avant le flux
   duree
-  etat ON
+  [ -e /tmp/km/releve ] || etat ON
 fi
 
 # ---- flux ----------------------------------------------------------------------------------------
-log "flux $DUREE s vers $URL"
 E=$E_OSD
-LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t "$DUREE" -s $E -j /tmp/km/photo.jpg $(clip) >> $L 2>&1
-log "fin du flux ($?)"
+# réveil de relevé (commande « releve » de HA, réveil à distance seul) : état publié, pas de flux
+RB=$(cat /tmp/km/bootinfo 2>/dev/null); RB=${RB#*'"reveil":'}; RB=${RB%%,*}; case "$RB" in ''|*[!0-9]*) RB=0 ;; esac
+if [ -e /tmp/km/releve ] && [ $((RB & 8)) != 0 ] && [ $((RB & 3)) = 0 ] && [ "$(cat /tmp/km/mouvement 2>/dev/null)" != ON ]; then
+  log "réveil de relevé : pas de flux"   # l'état (batterie, signal, dernier contact) part juste après
+  sleep 5
+else
+  [ -e /tmp/km/releve ] && { rm -f /tmp/km/releve; [ $MQ = 1 ] && etat ON; }   # PIR ou bouton : flux normal
+  log "flux $DUREE s vers $URL"
+  LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t "$DUREE" -s $E -j /tmp/km/photo.jpg $(clip) >> $L 2>&1
+  log "fin du flux ($?)"
+fi
 # mouvement encore vu par le PIR : le flux continue, 30 s de plus à chaque fois, 5 min au plus
 EN_PLUS=0
 while [ "$(cat /tmp/km/mouvement 2>/dev/null)" = ON ] && [ $EN_PLUS -lt 300 ] && ! economie; do
@@ -406,6 +431,7 @@ done
 # éveil continu au soleil : flux sans fin tant que les conditions tiennent (relevées chaque minute),
 # une photo toutes les 10 min
 if continu_ok entree; then
+  [ -e /tmp/km/releve ] && [ $MQ = 1 ] && etat ON   # réveil de relevé : caméra Frigate allumée
   log "éveil continu au soleil (batterie $PCT %, soleil $SOLH°)"
   echo ON > /tmp/km/continu; echo "$TOPIC/continu${T}ON" | pub continu
   N=0

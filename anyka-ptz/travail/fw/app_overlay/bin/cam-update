@@ -1,0 +1,41 @@
+#!/bin/sh
+# cam-update - met a jour la partition app (mtd4) par le reseau, puis reboote.
+# Usage : cam-update [URL_image]     (defaut : http://192.168.2.2:8088/app_maison.sqfs ; le .md5 doit etre a cote)
+# Securites : md5 verifie, magic squashfs verifie, taille <= partition, outils copies en RAM, flashcp -v (relecture).
+# le shell lit le script au fil de l'eau : on s'execute depuis la RAM, pas depuis la flash qu'on va reecrire
+case "$0" in /tmp/*) ;; *) cp "$0" /tmp/cam-update.run && exec sh /tmp/cam-update.run "$@" ;; esac
+URL=${1:-http://192.168.2.2:8088/app_maison.sqfs}
+IMG=/tmp/app_new.sqfs
+MTD=/dev/mtd4
+LIMIT=$((0x4A0000))
+B=/app/bin/busybox
+
+fail() { echo "ECHEC: $*"; exit 1; }
+
+grep -q '"app"' /proc/mtd || fail "partition app introuvable dans /proc/mtd"
+grep -q '^mtd4: 004a0000 .*"app"' /proc/mtd || fail "mtd4 n'est pas la partition app attendue"
+
+echo "1/5 telechargement $URL"
+rm -f $IMG $IMG.md5
+$B wget -q -O $IMG "$URL" || fail "telechargement image"
+$B wget -q -O $IMG.md5 "$URL.md5" || fail "telechargement md5"
+
+echo "2/5 verifications"
+SZ=$($B stat -c %s $IMG)
+[ "$SZ" -gt 100000 ] && [ "$SZ" -le $LIMIT ] || fail "taille $SZ hors limites"
+[ "$($B head -c 4 $IMG)" = "hsqs" ] || fail "pas une image squashfs"
+WANT=$($B cut -d' ' -f1 $IMG.md5)
+GOT=$($B md5sum $IMG | $B cut -d' ' -f1)
+[ "$WANT" = "$GOT" ] || fail "md5 different ($GOT != $WANT)"
+echo "   ok : $SZ octets, md5 $GOT"
+
+echo "3/5 outils en RAM et arret de la video"
+cp /app/bin/flashcp /app/bin/busybox /tmp/ || fail "copie outils"
+killall video.sh rtspd 2>/dev/null; sleep 2
+
+echo "4/5 ecriture flash (ne pas couper l'alimentation)"
+/tmp/flashcp -v $IMG $MTD || fail "flashcp a echoue - NE PAS REDEMARRER, relancer cam-update"
+
+echo "5/5 ecriture verifiee, redemarrage dans 3 s"
+sync; sleep 3
+/tmp/busybox reboot -f

@@ -81,7 +81,7 @@ if [ "$EV" = net ]; then
     kill $p 2>/dev/null; wait $p 2>/dev/null
     [ -s $f ]
   }
-  if [ ! -e /etc/jffs2/km_ha13 ] || ! sonde_ha; then
+  if [ ! -e /etc/jffs2/km_ha14 ] || ! sonde_ha; then
     echo "event : découverte Home Assistant publiée" >&2
     D='"device":{"identifiers":["'$TOPIC'"],"name":"Caméra '$TOPIC'","manufacturer":"Anyka","model":"KM01, firmware maison"}'
     H=homeassistant
@@ -110,6 +110,9 @@ if [ "$EV" = net ]; then
     ha $H/sensor/${TOPIC}_batterie/config '{"name":"Batterie","unique_id":"'$TOPIC'_cap","state_topic":"'$TOPIC'/power","value_template":"{{ value_json.pct }}","unit_of_measurement":"%","device_class":"battery","state_class":"measurement","suggested_display_precision":1,'"$D"'}' -r &&
     ha $H/sensor/${TOPIC}_batterie_puce/config '{"name":"Batterie (puce)","unique_id":"'$TOPIC'_cap_puce","state_topic":"'$TOPIC'/power","value_template":"{{ value_json.cap }}","unit_of_measurement":"%","entity_category":"diagnostic","state_class":"measurement",'"$D"'}' -r &&
     ha $H/sensor/${TOPIC}_tension/config '{"name":"Tension batterie","unique_id":"'$TOPIC'_volt","state_topic":"'$TOPIC'/power","value_template":"{{ value_json.volt / 1000 }}","unit_of_measurement":"V","device_class":"voltage","state_class":"measurement","suggested_display_precision":3,'"$D"'}' -r &&
+    # dernier relevé de batterie reçu (toutes les 5 min éveillée, à chaque réveil programmé sinon)
+    ha $H/sensor/${TOPIC}_vu/config '{"name":"Dernier contact","unique_id":"'$TOPIC'_vu","state_topic":"'$TOPIC'/power","value_template":"{{ value_json.t | int | timestamp_local }}","device_class":"timestamp","entity_category":"diagnostic","icon":"mdi:clock-check-outline",'"$D"'}' -r &&
+    ha $H/number/${TOPIC}_reveil_nuit/config '{"name":"Réveil programmé la nuit","unique_id":"'$TOPIC'_reveil_nuit","command_topic":"'$TOPIC'/reveil_nuit/set","state_topic":"'$TOPIC'/reveil_nuit","min":15,"max":240,"step":15,"unit_of_measurement":"min","mode":"box","retain":true,"entity_category":"config","icon":"mdi:alarm-snooze",'"$D"'}' -r &&
     ha $H/binary_sensor/${TOPIC}_charge/config '{"name":"Alimentation USB","unique_id":"'$TOPIC'_usb","state_topic":"'$TOPIC'/power","value_template":"{{ \"ON\" if value_json.usb == 1 else \"OFF\" }}","device_class":"plug",'"$D"'}' -r &&
     ha $H/sensor/${TOPIC}_reveil/config '{"name":"Cause du réveil","unique_id":"'$TOPIC'_reveil","state_topic":"'$TOPIC'/wake","value_template":"{{ value_json.reason }}","icon":"mdi:alarm",'"$D"'}' -r &&
     ha $H/light/${TOPIC}_lumiere/config '{"name":"Lumière blanche","unique_id":"'$TOPIC'_lumiere","command_topic":"'$TOPIC'/lumiere/set","state_topic":"'$TOPIC'/lumiere","retain":true,"icon":"mdi:light-flood-down",'"$D"'}' -r &&
@@ -140,7 +143,7 @@ FIN
     ha $H/sensor/${TOPIC}_sd_libre/config '{"name":"Carte SD","unique_id":"'$TOPIC'_sd_libre","state_topic":"'$TOPIC'/sd_libre","unit_of_measurement":"Mo","entity_category":"diagnostic","icon":"mdi:micro-sd",'"$D"'}' -r &&
     kmpub -l -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-$EV" -q 1 -r < $L &&
     /usr/km/presets ha &&
-    touch /etc/jffs2/km_ha13 && rm -f /etc/jffs2/km_ha[1-9] /etc/jffs2/km_ha1[012]
+    touch /etc/jffs2/km_ha14 && rm -f /etc/jffs2/km_ha[1-9] /etc/jffs2/km_ha1[0-3]
   fi
   /usr/km/etat
   # Micro : pilote ak_pcm chargé seulement une fois le réseau établi (jamais pendant l'initialisation

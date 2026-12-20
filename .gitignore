@@ -5,6 +5,8 @@
 !/.gitignore
 !/README.md
 !/LICENSE
+!/kmcloud/
+!/anyka-ptz/
 !/br2-km/
 !/docs/
 !/firmware/
@@ -69,3 +71,18 @@ __pycache__/
 /km03/src/kmimp/kmson
 /km03/src/kmimp/*.o
 /km03/src/kmtap/*.so
+
+# Caméra PTZ Anyka (anyka-ptz/) : seulement le code, les scripts, les notes et les journaux.
+# Copies de la mémoire, partitions du fabricant, binaires, images et vidéos de la caméra : dépôt privé
+# sur la forge (tichnou/km-firmware, branche « fabricant »), comme les décompilations des KM.
+/anyka-ptz/travail/**/*.bin
+/anyka-ptz/travail/**/*.sqfs
+/anyka-ptz/travail/**/*.so
+/anyka-ptz/travail/**/*.ko
+/anyka-ptz/travail/**/*.jpg
+/anyka-ptz/travail/**/*.png
+/anyka-ptz/travail/**/*.h265
+/anyka-ptz/travail/**/*.wav
+/anyka-ptz/travail/**/*.tar*
+/anyka-ptz/travail/local/
+/anyka-ptz/travail/vendor/

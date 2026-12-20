@@ -1,0 +1,40 @@
+# Publication : un tag vX.Y.Z construit l'image (kmcloud), la pousse dans le registre de
+# la forge (git.tichnou.fr/tichnou) en :X.Y.Z et :latest, puis recrée le conteneur sur le
+# NUC : compose.yaml de tichnou désigne :latest. Rien n'est écrit dans le dépôt tichnou.
+# Retour arrière : relancer ce workflow sur un tag précédent (interface de la forge).
+#   git tag -a v1.2.3 -m "…" && git push origin v1.2.3
+name: publication
+on:
+  push:
+    tags: ["v*"]
+
+jobs:
+  image:
+    runs-on: tichnou
+    env:
+      REGISTRE: git.tichnou.fr/tichnou
+      JETON: ${{ secrets.PUBLICATION_JETON }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Contrôles du code (pre-commit)
+        # Lint, code mort, variables inutilisées, Dockerfile, shell : .pre-commit-config.yaml.
+        run: pre-commit run --all-files --show-diff-on-failure
+
+      - name: Image construite et poussée dans le registre de la forge
+        # :latest est copié dans le registre à partir de :X.Y.Z (même digest) : un second
+        # docker push de la même image se voit refuser par la forge (jeton élargi aux
+        # autres paquets pour le montage de couches, 401).
+        run: |
+          DOCKER_CONFIG=$(mktemp -d); export DOCKER_CONFIG; trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          v=${GITHUB_REF_NAME#v}
+          echo "$JETON" | docker login -u publication --password-stdin git.tichnou.fr
+          docker build --pull -t "$REGISTRE/kmcloud:$v" -t "$REGISTRE/kmcloud:latest" \
+            --label "org.opencontainers.image.version=$v" --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          docker push -q "$REGISTRE/kmcloud:$v"
+          docker buildx imagetools create --prefer-index=false -t "$REGISTRE/kmcloud:latest" "$REGISTRE/kmcloud:$v"
+
+      - name: Conteneur recréé sur le NUC
+        # Le runner tourne sur l'hôte, en jonathan : l'image :latest vient d'être
+        # construite ici, Compose recrée le service et attend sa santé.
+        run: docker compose --project-directory /srv/tichnou up -d --no-deps --wait --wait-timeout 600 kmcloud

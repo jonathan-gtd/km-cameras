@@ -4,7 +4,7 @@
 # republié (etat), ce qui garde Home Assistant et la page synchronisés.
 #   lumiere ON|OFF ; infrarouge auto|marche|arret ; maint ON|OFF
 #   pir_en ON|OFF ; pir_sens tres_basse|basse|moyenne|haute|tres_haute
-#   snap snap ; live ON|OFF ; sirene <s|duree|bip|stop> ; sirene_duree <s> (durée de « duree », 1…120)
+#   snap snap ; live ON|OFF ; sirene <s|duree|bip|stop> ; sirene_duree <s> (durée de « duree », 1…120) ; reveil_nuit <min>
 #   ptz gauche|droite|haut|bas|centre|calibrer ; pan -100…100 (%, gauche → droite) ;
 #   tilt 0…100 (%, droit devant → vers le bas). Après un mouvement : photo et positions.
 #   preset <nom> (aller à) ; preset_nom <nom> (mémoriser ici) ; preset_suppr <nom>
@@ -60,6 +60,10 @@ case "$o" in
   bat_eveil|bat_veille|soleil_eveil|soleil_veille)
     case "$val" in ''|*[!0-9.-]*) exit 2 ;; esac
     /usr/km/reglages set "$(echo "$o" | tr a-z A-Z)" "${val%.*}"; /usr/km/soleil ;;
+  reveil_nuit)                          # minutes entre deux réveils programmés la nuit (15…240)
+    case "$val" in ''|*[!0-9.]*) exit 2 ;; esac
+    val=${val%.*}; [ "$val" -lt 15 ] && val=15; [ "$val" -gt 240 ] && val=240
+    /usr/km/reglages set REVEIL_NUIT "$((val * 60))"; /usr/km/soleil ;;
   sd)
     if [ "$val" = ON ]; then /usr/km/reglages set SD_CLIPS 1; else /usr/km/reglages set SD_CLIPS 0; fi ;;
   ntp)

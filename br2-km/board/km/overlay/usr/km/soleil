@@ -1,8 +1,9 @@
 #!/bin/sh
 # Éveil continu au soleil, décidé par la caméra (relevé de batterie, toutes les 5 min, réveil) :
-# entrée quand l'option est active, la batterie ≥ BAT_EVEIL % (en charge ou non) et le soleil à
-# ≥ SOLEIL_EVEIL degrés ; sortie sous BAT_VEILLE % ou SOLEIL_VEILLE
-# degrés, en mode économie, ou si l'option est coupée. Pendant l'éveil continu : flux sans fin vers
+# éveillée quand l'option est active, la batterie ≥ BAT_EVEIL % (en charge ou non ; tenue jusqu'à
+# BAT_VEILLE %) et le soleil au-dessus du seuil du moment : SOLEIL_EVEIL le matin (soleil qui monte, avant
+# midi solaire : -10 = réveil 10° avant le lever), SOLEIL_VEILLE l'après-midi (soleil qui descend : -5 =
+# coucher 5° après le coucher du soleil) ; sinon veille, et aussi en mode économie ou option coupée. Pendant l'éveil continu : flux sans fin vers
 # go2rtc, pas de durée d'éveil maximale. Règle aussi le prochain réveil programmé (REVEIL_JOUR de
 # jour si l'option est active, REVEIL_NUIT sinon).
 # Chute de tension sous charge (batterie usée, résistance interne) : pendant le flux la tension baisse
@@ -37,7 +38,12 @@ trap 'rmdir $R/soleil.lock' EXIT
 
 ELEV=""
 T=$(date +%s); [ "$T" -lt 1735689600 ] && T=$(kmpower rtc 2>/dev/null | cut -d' ' -f1)
-if [ -r /usr/km/lieu.conf ] && [ -n "$T" ]; then . /usr/km/lieu.conf; ELEV=$(kmpower soleil "$LAT" "$LON" "$T"); fi
+MONTE=1
+if [ -r /usr/km/lieu.conf ] && [ -n "$T" ]; then
+  . /usr/km/lieu.conf; ELEV=$(kmpower soleil "$LAT" "$LON" "$T")
+  # midi solaire ≈ 12 h UTC - 4 min par degré de longitude est (à un quart d'heure près, sans effet aux seuils)
+  MONTE=$(awk -v t="$T" -v l="$LON" 'BEGIN { print (t % 86400 < 43200 - l * 240) ? 1 : 0 }')
+fi
 set -- $(cat $R/batterie 2>/dev/null)          # pct usb chasta
 PCT=$1; USB=$2; CHASTA=$3
 ACTIF=0; [ -e $R/hold/continu ] && ACTIF=1
@@ -53,10 +59,11 @@ if [ "$ACTIF" = 1 ] && [ -n "$V" ]; then
 fi
 NOUVEAU=0
 if [ "$SOLEIL_ACTIF" = 1 ] && [ "$(cat $R/eco 2>/dev/null)" != 1 ] && [ -n "$PCT" ] && [ -n "$ELEV" ]; then
-  NOUVEAU=$(awk -v a="$ACTIF" -v p="$PCT" -v pc="$PCTC" -v e="$ELEV" \
+  NOUVEAU=$(awk -v a="$ACTIF" -v p="$PCT" -v pc="$PCTC" -v e="$ELEV" -v m="$MONTE" \
     -v be="$BAT_EVEIL" -v bv="$BAT_VEILLE" -v se="$SOLEIL_EVEIL" -v sv="$SOLEIL_VEILLE" 'BEGIN {
-      if (a == 1) print (pc + 0 >= bv + 0 && e + 0 >= sv + 0) ? 1 : 0
-      else print (p + 0 >= be + 0 && e + 0 >= se + 0) ? 1 : 0 }')
+      s = (m == 1) ? se : sv; if (bv + 0 > be + 0) bv = be
+      if (a == 1) print (pc + 0 >= bv + 0 && e + 0 >= s + 0) ? 1 : 0
+      else print (p + 0 >= be + 0 && e + 0 >= s + 0) ? 1 : 0 }')
 fi
 if [ "$NOUVEAU" != "$ACTIF" ]; then
   if [ "$NOUVEAU" = 1 ]; then
@@ -79,7 +86,8 @@ if [ "$NOUVEAU" != "$ACTIF" ]; then
 fi
 # prochain réveil programmé : de jour, assez souvent pour saisir le surplus solaire
 if [ -p $R/power.cmd ]; then
-  J=$(awk -v e="${ELEV:--90}" 'BEGIN { print (e + 0 > -6) ? 1 : 0 }')
+  # « jour » dès 6° sous le seuil du matin (au plus bas -6°) : le réveil de 30 min saisit l'heure du seuil
+  J=$(awk -v e="${ELEV:--90}" -v se="$SOLEIL_EVEIL" 'BEGIN { s = (se + 0 < -6) ? se : -6; print (e + 0 > s - 6) ? 1 : 0 }')
   if [ "$SOLEIL_ACTIF" = 1 ] && [ "$J" = 1 ]; then echo "reveil $REVEIL_JOUR" > $R/power.cmd
   else echo "reveil $REVEIL_NUIT" > $R/power.cmd; fi
 fi

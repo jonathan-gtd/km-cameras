@@ -1,0 +1,202 @@
+#!/bin/sh
+# ptz - pan/tilt control of the dome (two steppers). Positions are in half-steps:
+#   pan  : 0 = "-" end stop .. PTZ_MAX           (PTZ_CENTER = straight ahead)
+#   tilt : 0 = end stop .. TILT_MAX, TILT_H = position looking at the horizon (set it with ptz-calib, key h)
+#   ptz home                      both axes to their end stops, then to the home position
+#   ptz boot                      run at boot: home, or (PTZ_BOOT_HOME=0) restore the last saved position
+#   ptz left|right|up|down [spd]  continuous move (as seen in the image) until "ptz stop" or the end of travel
+#   ptz stop                      stop all moves
+#   ptz goto P [T]                absolute position          ptz rel DP [DT]   relative move
+#   ptz fov DX DY                 centre the image point DX,DY (-1..1, right/up +), exact dome geometry (ptzmath)
+#   ptz center | pos ("P,T,0") | moving (1/0) | wait
+#   ptz preset set N NAME | goto N | del N | list   (/conf/ptz_presets: "N=NAME P,T,0")
+#   ptz jog left|right|up|down N   raw move ignoring the limits    ptz mark center|horizon|panmax|tiltmax
+#   ptz set VAR VALUE | conf      change / show the settings below (web UI: http://<cam>/ui/)
+# Settings (/conf/ptz.conf overrides any variable below)
+PAN_PINS=50,24,25,27
+PAN_DELAY=2500
+PAN_RAMP=0          # half-steps of acceleration/deceleration, 0 = constant speed
+PTZ_MAX=4340
+PTZ_CENTER=2410
+TILT_PINS=65,66,26,58
+TILT_DELAY=7000      # faster loses steps (measured: 4 ms drifts ~80 half-steps over 5 round trips)
+TILT_RAMP=0
+TILT_MAX=2250       # lower end stop (~2300 on this unit, measured at a speed with no lost steps)
+TILT_SLOW_FROM=0    # tilt position from which (down to TILT_MAX) moves use TILT_SLOW_DELAY, 0 = off
+TILT_SLOW_DELAY=35000  # for a mechanical hard spot: this unit stalls at 7-20 ms below ~1300, passes at 35 ms
+TILT_H=1190
+TILT_HOME=1190
+HFOV=76             # lens field of view across the image, f-theta model (strong barrel distortion), measured
+VFOV=43
+PAN_BACKLASH=45     # gear backlash (half-steps) taken up when a motor reverses, measured on this unit
+TILT_BACKLASH=100
+DEG_PER_STEP=0.087890625
+PAN_LEFT=1          # 1: pan "+" turns the view to the left (this unit), 0: to the right
+TILT_DOWN=1         # 1: tilt "+" (away from the end stop) turns the view down (this unit), 0: up
+IMG_ROT180=0        # 1 if the image is rotated 180 degrees (e.g. a flipped sensor image)
+MIN_MOVE_CS=60      # continuous moves last at least this long (1/100 s): a short tap in Frigate still moves
+PTZ_BOOT_HOME=1     # 0: no homing at boot, the position saved after each move (/conf/ptz.pos) is restored instead
+PTZ_LIMITS=1        # 0: no software travel limits, continuous moves run until "ptz stop" (motor may hit the stops)
+[ -f /conf/ptz.conf ] && . /conf/ptz.conf
+D=/tmp/ptz; mkdir -p $D
+PRESETS=/conf/ptz_presets
+STEPPER=/app/bin/stepper
+
+pan()    { cat $D/pan 2>/dev/null || echo $PTZ_CENTER; }
+tilt()   { cat $D/tilt 2>/dev/null || echo $TILT_HOME; }
+moving() { for a in pan tilt; do [ -f $D/run_$a ] && kill -0 "$(cat $D/run_$a 2>/dev/null)" 2>/dev/null && return 0; done; return 1; }
+clamp()  { v=$1; [ "$PTZ_LIMITS" = 0 ] || { [ $v -lt 0 ] && v=0; [ $v -gt $2 ] && v=$2; }; echo $v; }
+# save_pos : keep the position across reboots when there is no homing at boot (small jffs2 write, only if changed)
+save_pos() {
+    [ "$PTZ_BOOT_HOME" = 0 ] || return 0
+    v="$(pan) $(tilt)"; [ "$(cat /conf/ptz.pos 2>/dev/null)" = "$v" ] && return 0
+    echo "$v" > /conf/ptz.pos.new && mv /conf/ptz.pos.new /conf/ptz.pos
+}
+int()    { v=${1%%.*}; case "$v" in ''|-) echo 0 ;; *) echo $v ;; esac; }
+neg()    { case "$1" in -*) echo ${1#-} ;; *) echo -$1 ;; esac; }
+now_cs() { read u _ < /proc/uptime; echo ${u%.*}${u#*.}; }
+
+stop() {
+    moving || return 0
+    touch $D/halt; killall stepper 2>/dev/null
+    i=0; while moving && [ $i -lt 30 ]; do usleep 100000; i=$((i+1)); done
+    rm -f $D/halt
+}
+
+# drive AXIS N [DELAY] : turn the AXIS motor N half-steps (motor sign) and print the half-steps done. When the
+# motor reverses, the gear backlash is taken up first, at the normal speed (the camera does not move: no load);
+# those steps are not counted. DELAY overrides the speed of the move itself.
+drive() {
+    if [ $1 = pan ]; then pins=$PAN_PINS; d0=$PAN_DELAY; rp=$PAN_RAMP; bl=$PAN_BACKLASH
+    else pins=$TILT_PINS; d0=$TILT_DELAY; rp=$TILT_RAMP; bl=$TILT_BACKLASH; fi
+    sn=1; [ $2 -lt 0 ] && sn=-1
+    if [ "$(cat $D/dir_$1 2>/dev/null)" != "$sn" ] && [ "${bl:-0}" -gt 0 ]; then
+        $STEPPER $pins $((sn * bl)) $d0 full $rp >/dev/null 2>&1
+        [ -f $D/halt ] && { echo 0; return; }
+    fi
+    echo $sn > $D/dir_$1
+    $STEPPER $pins $2 ${3:-$d0} full $rp 2>/dev/null | sed -n 's/.*: \(-*[0-9]*\) half-steps done/\1/p'
+}
+# slow_at T : true if tilt position T is in the slow zone (TILT_SLOW_FROM..TILT_MAX)
+slow_at() { [ "${TILT_SLOW_FROM:-0}" -gt 0 ] && [ $1 -ge $TILT_SLOW_FROM ]; }
+
+# axis_to AXIS TARGET : background move, the worker stores the real position when the stepper exits.
+# tilt counts up towards the horizon while the motor turns the "-" way, hence the sign flip.
+axis_to() {
+    a=$1
+    if [ $a = pan ]; then t=$(clamp $2 $PTZ_MAX); p=$(pan);  sg=1; mx=$PTZ_MAX
+    else                  t=$(clamp $2 $TILT_MAX); p=$(tilt); sg=-1; mx=$TILT_MAX; fi
+    [ $t -eq $p ] && return 0
+    (
+        # tilt across TILT_SLOW_FROM: two segments, the one inside the slow zone at TILT_SLOW_DELAY
+        segs=$t
+        if [ $a = tilt ] && [ "${TILT_SLOW_FROM:-0}" -gt 0 ]; then
+            z=$TILT_SLOW_FROM
+            { [ $p -lt $z ] && [ $t -gt $z ]; } && segs="$z $t"
+            { [ $p -gt $z ] && [ $t -lt $z ]; } && segs="$z $t"
+        fi
+        for s in $segs; do
+            n=$((s - p)); dl=
+            [ $a = tilt ] && slow_at $p && slow_at $s && dl=$TILT_SLOW_DELAY
+            done=$(drive $a $((sg * n)) $dl)
+            p=$(clamp $((p + sg * ${done:-0})) $mx); echo $p > $D/$a
+            [ "${done#-}" = "${n#-}" ] || break     # stopped (ptz stop) or short: do not start the next segment
+        done
+        rm -f $D/run_$a
+        save_pos
+    ) &
+    echo $! > $D/run_$a
+}
+move_to() { rm -f $D/cont; stop; axis_to pan "$1"; [ -n "$2" ] && axis_to tilt "$2"; }
+wait_move() { while moving; do usleep 100000; done; }
+
+case "$1" in
+    boot)
+        if [ "$PTZ_BOOT_HOME" = 0 ]; then
+            set -- $(cat /conf/ptz.pos 2>/dev/null)
+            echo ${1:-$PTZ_CENTER} > $D/pan; echo ${2:-$TILT_HOME} > $D/tilt
+        else
+            exec "$0" home
+        fi ;;
+    home)
+        stop
+        drive pan -$((PTZ_MAX + 150)) >/dev/null     # pan into its "-" end stop (pan 0)
+        echo 0 > $D/pan
+        dl=$TILT_SLOW_DELAY                             # position unknown or in the slow zone: slow
+        { [ -f $D/tilt ] && ! slow_at $(tilt); } && dl=
+        [ "${TILT_SLOW_FROM:-0}" -gt 0 ] || dl=
+        drive tilt $((TILT_MAX + 100)) $dl >/dev/null    # tilt into its end stop (tilt 0)
+        echo 0 > $D/tilt
+        h=$(sed -n 's/^1=[^ ]* \(-*[0-9]*\),\(-*[0-9]*\),.*/\1 \2/p' $PRESETS 2>/dev/null)
+        [ -n "$h" ] && move_to $h || move_to $PTZ_CENTER $TILT_HOME
+        wait_move ;;
+    center) h=$(sed -n 's/^1=[^ ]* \(-*[0-9]*\),\(-*[0-9]*\),.*/\1 \2/p' $PRESETS 2>/dev/null)
+            [ -n "$h" ] && move_to $h || move_to $PTZ_CENTER $TILT_HOME ;;
+    left|right|up|down)                   # directions as seen in the image
+        stop; d=$1; now_cs > $D/cont
+        if [ "$IMG_ROT180" = 1 ]; then case $d in left) d=right ;; right) d=left ;; up) d=down ;; down) d=up ;; esac; fi
+        lo=0; hp=$PTZ_MAX; ht=$TILT_MAX; lt=0
+        if [ "$PTZ_LIMITS" = 0 ]; then lo=$(( $(pan) - 100000 )); hp=$(( $(pan) + 100000 )); lt=$(( $(tilt) - 100000 )); ht=$(( $(tilt) + 100000 )); fi
+        [ "$PAN_LEFT" = 1 ]  && { L=$hp; Rt=$lo; } || { L=$lo; Rt=$hp; }
+        [ "$TILT_DOWN" = 1 ] && { Up=$lt; Dn=$ht; } || { Up=$ht; Dn=$lt; }
+        case $d in left) axis_to pan $L ;; right) axis_to pan $Rt ;; up) axis_to tilt $Up ;; down) axis_to tilt $Dn ;; esac ;;
+    stop)   if [ -f $D/cont ]; then             # end of a continuous move: honour the minimum duration
+                w=$(( $(cat $D/cont) + MIN_MOVE_CS - $(now_cs) )); rm -f $D/cont
+                [ $w -gt 0 ] && usleep $((w * 10000))
+            fi
+            stop ;;
+    goto)   move_to $(int $2) ${3:+$(int $3)} ;;
+    rel)    move_to $(( $(pan) + $(int $2) )) $(( $(tilt) + $(int ${3:-0}) )) ;;
+    fov)    fx=${2:-0}; fy=${3:-0}
+            [ "$IMG_ROT180" = 1 ] && { fx=$(neg $fx); fy=$(neg $fy); }
+            set -- $(/app/bin/ptzmath $(pan) $(tilt) $fx $fy $PTZ_CENTER $PTZ_MAX $TILT_H $TILT_MAX $HFOV $VFOV $DEG_PER_STEP $PAN_LEFT $TILT_DOWN)
+            [ -n "$2" ] && move_to $1 $2 ;;
+    pos)    echo "$(pan),$(tilt),0" ;;
+    moving) moving && echo 1 || echo 0 ;;
+    wait)   wait_move ;;
+    jog)    # jog left|right|up|down N : raw move as seen in the image, ignores the travel limits (calibration)
+        rm -f $D/cont; stop; d=$2; n=$(int ${3:-20}); n=${n#-}
+        if [ "$IMG_ROT180" = 1 ]; then case $d in left) d=right ;; right) d=left ;; up) d=down ;; down) d=up ;; esac; fi
+        case $d in
+            left|right) s=1; [ "$PAN_LEFT" = 1 ] || s=-1; [ $d = right ] && s=$((-s))
+                        k=$(drive pan $((s * n))); echo $(( $(pan) + ${k:-0} )) > $D/pan; save_pos ;;
+            up|down)    s=1; [ "$TILT_DOWN" = 1 ] || s=-1; [ $d = up ] && s=$((-s))
+                        dl=; slow_at $(tilt) && dl=$TILT_SLOW_DELAY
+                        k=$(drive tilt $((-s * n)) $dl); echo $(( $(tilt) - ${k:-0} )) > $D/tilt; save_pos ;;
+            *) echo "usage: ptz jog left|right|up|down N"; exit 1 ;;
+        esac ;;
+    set)    # set VAR VALUE : change one setting in /conf/ptz.conf (integers only)
+        case "$2" in PAN_DELAY|TILT_DELAY|PAN_RAMP|TILT_RAMP|PTZ_CENTER|PTZ_MAX|TILT_H|TILT_HOME|TILT_MAX|PAN_LEFT|TILT_DOWN|IMG_ROT180|HFOV|VFOV|MIN_MOVE_CS|PAN_BACKLASH|TILT_BACKLASH|TILT_SLOW_FROM|TILT_SLOW_DELAY|PTZ_BOOT_HOME|PTZ_LIMITS) ;;
+            *) echo "unknown setting $2"; exit 1 ;; esac
+        case "$3" in ''|*[!0-9]*) echo "bad value $3"; exit 1 ;; esac
+        touch /conf/ptz.conf; grep -v "^$2=" /conf/ptz.conf > $D/conf; echo "$2=$3" >> $D/conf; cp $D/conf /conf/ptz.conf
+        eval "$2=$3"
+        case "$2" in PTZ_CENTER|TILT_HOME)                 # preset 1 "home" follows straight ahead / home tilt
+            touch $PRESETS; grep -v "^1=" $PRESETS > $D/pr; echo "1=home $PTZ_CENTER,$TILT_HOME,0" >> $D/pr; cp $D/pr $PRESETS ;; esac
+        echo "$2=$3" ;;
+    mark)   # mark center|horizon|panmax|tiltmax : the current position becomes that calibration point
+        case "$2" in
+            center)  exec "$0" set PTZ_CENTER $(pan) ;;
+            horizon) "$0" set TILT_H $(tilt); exec "$0" set TILT_HOME $(tilt) ;;
+            panmax)  exec "$0" set PTZ_MAX $(pan) ;;
+            tiltmax) exec "$0" set TILT_MAX $(tilt) ;;
+            *) echo "usage: ptz mark center|horizon|panmax|tiltmax"; exit 1 ;;
+        esac ;;
+    conf)   # effective settings
+        for v in PAN_DELAY TILT_DELAY PAN_RAMP TILT_RAMP PTZ_CENTER PTZ_MAX TILT_H TILT_HOME TILT_MAX PAN_LEFT TILT_DOWN IMG_ROT180 HFOV VFOV MIN_MOVE_CS PAN_BACKLASH TILT_BACKLASH TILT_SLOW_FROM TILT_SLOW_DELAY PTZ_BOOT_HOME PTZ_LIMITS; do
+            eval echo "$v=\$$v"
+        done ;;
+    preset)
+        touch $PRESETS
+        case "$2" in
+            set)  n=$3
+                  case "$n" in ''|-*|*[!0-9]*)            # no number from the client: first free slot 1..8
+                      n=1; while [ $n -lt 8 ] && grep -q "^$n=" $PRESETS; do n=$((n+1)); done ;; esac
+                  grep -v "^$n=" $PRESETS > $D/pr; echo "$n=${4:-Preset_$n} $(pan),$(tilt),0" >> $D/pr; cp $D/pr $PRESETS ;;
+            goto) xy=$(sed -n "s/^$3=[^ ]* \(-*[0-9]*\),\(-*[0-9]*\),.*/\1 \2/p" $PRESETS); [ -n "$xy" ] && move_to $xy ;;
+            del)  grep -v "^$3=" $PRESETS > $D/pr; cp $D/pr $PRESETS ;;
+            list) cat $PRESETS ;;
+            *)    echo "usage: ptz preset set N NAME|goto N|del N|list"; exit 1 ;;
+        esac ;;
+    *) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+esac

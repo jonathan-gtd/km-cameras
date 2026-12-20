@@ -45,6 +45,7 @@ e continu "$([ -e $R/hold/continu ] && echo ON || echo OFF)"
 e chute_mv "$(cat /etc/jffs2/km_chute 2>/dev/null || echo "${CHUTE_MV:-0}")"   # chute de tension sous charge (soleil)
 e ntp "${NTP_SERVEUR}"
 e sirene_duree "${SIRENE_DUREE:-5}"
+e reveil_nuit "$(( ${REVEIL_NUIT:-14400} / 60 ))"
 e osd "$([ "${OSD:-1}" = 1 ] && echo ON || echo OFF)"
 e sd "$([ "${SD_CLIPS:-0}" = 1 ] && echo ON || echo OFF)"
 [ "${SD_CLIPS:-0}" = 1 ] && /usr/km/sd monter && e sd_libre "$(/usr/km/sd etat)"   # rien si la carte manque

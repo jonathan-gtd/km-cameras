@@ -204,11 +204,29 @@ l'horodatage).
 - **Mode économie** : batterie (kmbat) sous 3650 mV sans charge → plus de sirène (sauf maintenance), de
   flux prolongé par le PIR ni d'éveil continu.
 - **Éveil continu au soleil** (seuils et valeurs par défaut de km01 : 90 %, 75 %, 10°, 5°) : après le
-  flux du réveil, si l'option est active, la batterie ≥ « Batterie pour s'éveiller », la puce dit
-  « en charge » et le soleil ≥ « Soleil pour s'éveiller », la caméra reste éveillée et filme sans fin
+  flux du réveil, si l'option est active, la batterie ≥ « Batterie pour s'éveiller » et le soleil
+  ≥ « Soleil pour s'éveiller » (sans condition de charge depuis le 17/12), la caméra reste éveillée et filme sans fin
   (tranches de 10 min, une photo toutes les 10 min) ; contrôle chaque minute, sortie sous « Batterie
   pour se rendormir » ou « Soleil pour se rendormir », en mode économie ou option coupée. Logique testée
   hors caméra sur tous les cas ; pas encore vu en vrai (la nuit et à l'intérieur, la puce dit « batterie »).
+  Seuil du soleil selon son sens (0.14.6, 17/12) : « Soleil pour s'éveiller » avant midi solaire (il
+  monte), « Soleil pour se rendormir » après (il descend) ; midi solaire ≈ 12 h UTC - 4 min par degré de
+  longitude est. Jonathan : -10° (10° avant le lever) et -5° (5° après le coucher). Sans ça, -10° / -5°
+  faisait entrer puis sortir aussitôt le matin (vu le 17/12 sur km01 avec -10° / 5°). L'automatisation
+  `km03_eveil_soleil` suit la même règle avec l'attribut `rising` de `sun.sun`.
+
+## Nouvelles régulières (17/12)
+
+- Éveillée, la caméra publie toutes les 5 min `km03/power` (kmbat), `km03/rssi` (4e champ de
+  `/tmp/km/puce`) et `km03/vu` (heure Unix) ; charge et mode économie chaque minute. Entités « Signal
+  Wi-Fi » (sur `km03/rssi`, plus sur `demarrage`) et « Dernier contact » (horodatage).
+- Endormie, elle ne peut rien dire : l'automatisation HA `km03_releve` (toutes les heures à h15, si
+  « Dernier contact » a plus de 45 min) laisse la commande retenue `km03/releve/set` puis la réveille
+  par kmcloud. `local.sh` voit `releve` dans les 2 s après le départ : si le réveil est « à distance »
+  seul (bits 0x08 sans 0x01/0x02) et sans mouvement, pas de flux (5 s, état publié, veille) ; sinon
+  flux normal. L'éveil continu reste possible après un relevé (la caméra Frigate est alors allumée).
+- L'automatisation `km03_eveil_soleil` tient l'éveil continu pour fini si « Dernier contact » a plus de
+  15 min (un « Éveil continu actif » resté vrai après une panne la bloquait le 17/12).
 
 ## Carte SD
 

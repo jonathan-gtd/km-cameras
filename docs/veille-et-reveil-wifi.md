@@ -233,3 +233,28 @@ Aucun nom d'hôte, IP ou port n'y figure. Les noms `*.dvr163.com` présents dans
 4. `tcpdump` sur le routeur (Flint 2), filtré sur la MAC de la caméra, pendant au moins une heure de veille : protocole, port, période, taille et contenu du maintien ; puis déclencher un réveil depuis l'application du constructeur et capturer le paquet descendant qui le provoque.
 5. Essai de motif : depuis notre programme, envoyer `SetWakeupData` avec un motif à nous, envoyer `STDB`, puis envoyer depuis le LAN des datagrammes contenant ce motif ; au redémarrage, lire la raison (`GET_WAKUP_RESON`).
 6. Vérifier si `iot.Daemon` tourne (`ps`) et si le firmware de la puce est mis à jour par `update.sh … aic8800m40b` (version via `GetVersion`).
+
+## 6. Réseau Wi-Fi : ce que la puce supporte mal (constaté le 18/12/2026)
+
+**[constaté]** sur km01 et km02, bornes OpenWrt 25.12 : RT3200 (Linksys E8450, répéteur WDS) et Flint 2 (GL-MT6000).
+
+- **La puce ne choisit pas la bande.** La commande d'association (`"1 <ssid> <clé>"`, message 0x3000 de 0x6c octets)
+  ne porte que le SSID et la clé ; les 12 derniers octets sont à zéro, sens **inconnu**. Avec un SSID commun
+  2,4/5 GHz, la puce prend souvent le 5 GHz même très faible (-86 à -88 dBm) et, une fois décrochée, n'arrive
+  pas toujours à s'y réassocier.
+- **Borne 2,4 GHz réglée en Wi-Fi 6 sur une radio Wi-Fi 4 = caméra injoignable.** Le 2,4 GHz du RT3200 était en
+  `htmode HE20`. Associée là, la puce faisait encore son propre trafic (DHCP, annuaire et maintien kmcloud, donc
+  le réveil marchait), mais rien n'atteignait le SoC : ni ARP, ni ping, ni réponses TCP (journal :
+  `rtsp … Operation now in progress`, `flux RTSP arrêté : serveur injoignable` ; côté tichnou :
+  `Timeout before authentication` des tunnels). « Multicast vers unicast » n'y changeait rien ; `htmode HT20` a
+  tout réglé (ping, SSH, veille, réveil vérifiés sur km02 puis km01). C'est la cause de la panne de km01 du
+  17/12 à 9 h 04 au 18/12 : décrochée du 5 GHz pendant sa reconnexion d'après veille, elle est passée sur ce
+  2,4 GHz et y est restée injoignable ; la puce s'est bloquée et vidait la batterie (77 % → 57 % en 36 h).
+- **Réglage retenu** : 2,4 GHz du RT3200 en `HT20` ; 5 GHz (`default_radio1`) du RT3200 et du Flint en
+  `macfilter deny` avec les MAC de km01, km02, km03 et cam-ptz, pour que les caméras restent en 2,4 GHz où leur
+  signal est meilleur. Annuler : `uci delete wireless.default_radio1.macfilter`, idem `maclist`, `uci commit`,
+  `wifi reload`. À chaud sans redémarrer la radio : `ubus call hostapd.<iface> del_client
+  '{"addr":"<mac>","reason":5,"deauth":false,"ban_time":<ms>}'` (`ban_time` 0 lève l'interdiction).
+- Les paquets de 1472 octets (taille maximale) perdent ~75 % dans les deux bandes ; le TCP n'en souffre pas.
+- Garder les traces : le journal du RT3200 (`logread`) remonte à plusieurs jours (événements hostapd par MAC) ;
+  celui du Flint est noyé par les erreurs d'AdGuard et ne garde que quelques minutes.

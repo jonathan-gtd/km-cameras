@@ -77,7 +77,7 @@ Dans `firmware/secrets/<caméra>/` (hors dépôt), à partir de `firmware/exempl
 
 | Fichier | À remplir |
 |---|---|
-| `wifi.conf` | réseau 2,4 GHz |
+| `wifi.conf` | réseau 2,4 GHz (la puce ne sait pas choisir la bande : voir `veille-et-reveil-wifi.md` §6 pour la config des bornes) |
 | `mqtt.conf` | courtier, compte ; `TOPIC` = nom de la caméra (obligatoire, vérifié) |
 | `km.conf` | `RTSP_URL` (go2rtc), `FRIGATE_CAMERA`, `TUNNEL…`, `FUSEAU`… |
 | `lieu.conf` | latitude, longitude (soleil, infrarouge) |

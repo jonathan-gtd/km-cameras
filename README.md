@@ -1,15 +1,4 @@
-# Firmware libre pour les caméras solaires KM01, KM02 et KM03, et leur serveur local
-
-Trois caméras sur batterie et panneau solaire, sans cloud, intégrées à **Home Assistant** et à
-**Frigate** :
-
-| Dossier | Contenu |
-|---|---|
-| racine (`br2-km/`, `firmware/`, `docs/`) | firmware commun de **KM01** et **KM02** (Anyka AK3918AV100 + AIC8800) |
-| [`km03/`](km03/) | firmware de **KM03** (Meari/CloudEdge : Ingenic T31Z + Hi3861L) |
-| [`kmcloud/`](kmcloud/) | serveur local qui remplace le cloud des trois caméras : liaison de veille de la puce Wi-Fi, réveil à distance depuis Home Assistant |
-
-## KM01 et KM02
+# Firmware libre pour les caméras solaires Anyka KM01 et KM02
 
 Firmware de remplacement pour la caméra motorisée sur batterie et panneau solaire vendue sous la
 référence KM01 (application « JUAN » / EseeCloud). Il remplace l'application d'origine et son cloud :
@@ -23,12 +12,20 @@ l'installation et quelques réglages diffèrent.
 Une troisième caméra du même genre, **KM03** (Meari/CloudEdge, SoC Ingenic T31Z et puce Wi-Fi
 Hi3861L), a son propre firmware dans [km03/](km03/) : vidéo vers Frigate, MQTT et Home Assistant,
 réparation par carte SD. Le serveur qui remplace le cloud des trois caméras (réveil à distance) est
-[kmcloud](kmcloud/).
+[kmcloud](https://git.tichnou.fr/tichnou/kmcloud).
 
 > **À vos risques.** Sur KM01, l'installation demande une pince sur la flash SPI la première fois.
 > Sur KM02, la carte SD suffit pour démarrer (rien en flash) ; on peut ensuite mettre le firmware en
 > flash par SSH (partition APP2). Gardez une copie complète de la flash d'origine : c'est votre seul
 > retour arrière.
+
+## Caméra PTZ Anyka AK3918EV300L
+
+Le dossier [`anyka-ptz/`](anyka-ptz/) contient le déclouage d'une caméra Wi-Fi motorisée sur secteur
+(Anyka AK3918EV300L, application InstaView) : RTSP H.265, ONVIF avec PTZ, SSH, mise à jour par le réseau,
+sans cloud. Il se construit à partir de la copie de la flash de votre propre caméra.
+[`anyka-ptz/travail/`](anyka-ptz/travail/) garde les essais, scripts et notes de la mise au point.
+Le même projet existe seul, en anglais : [anyka-ak3918ev300l-decloud](https://github.com/jonathan-gtd/anyka-ak3918ev300l-decloud).
 
 ## Matériel
 
@@ -100,7 +97,7 @@ modules ISP / encodeur / capteur, firmware interne de la puce Wi-Fi.
 | `firmware/rootfs/` | récupération par carte SD, ajoutée à la partition système d'origine |
 | `firmware/tools/` | construction des images, réglages par caméra (`arbo_camera.sh`), mise à jour par SSH, cartes SD (récupération KM01, démarrage KM02) |
 | `firmware/exemples/` | fichiers de configuration commentés |
-| `docs/` | protocoles relevés : microcontrôleur, veille et réveil Wi-Fi, vidéo |
+| `docs/` | protocoles relevés : microcontrôleur, veille et réveil Wi-Fi, vidéo ; `docs/tutos/` : un tuto par caméra |
 
 ## Configuration
 
