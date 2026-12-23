@@ -41,11 +41,14 @@ case "$1:$2" in
   */ptz:centre) kmmotor centre ;;
   */ptz:calibrer)                        # butées (droite, haut), puis 0 % et 50 % ; « en cours » dans HA
     kmmotor calibrer & sleep 1; /usr/km/etat; wait ;;
-  */ptz:recaler)                         # calibrage puis retour à la position voulue (event, au démarrage)
-    set -- "$1" "$2" $(cat /etc/jffs2/km_ptz 2>/dev/null)
+  */ptz:recaler)                         # calibrage puis retour à la position voulue (event, au démarrage) :
+    PD=$(/usr/km/reglages get POSITION_DEMARRAGE)   # position au démarrage si elle existe, sinon la dernière
+    POS=""; [ -n "$PD" ] && [ "$PD" != "—" ] && POS=$(/usr/km/presets pos "$PD")
+    PRESET=""                            # préréglage affiché inchangé
+    [ -n "$POS" ] && PRESET=$PD || POS=$(cat /etc/jffs2/km_ptz 2>/dev/null)
+    set -- "$1" "$2" $POS
     kmmotor calibrer & sleep 1; /usr/km/etat; wait
-    [ -n "$4" ] && { kmmotor aller 0 "$3"; kmmotor aller 1 "$4"; }
-    PRESET="" ;;                       # préréglage affiché inchangé
+    [ -n "$4" ] && { kmmotor aller 0 "$3"; kmmotor aller 1 "$4"; } ;;
   */preset:—) exit 0 ;;
   */preset:*)
     set -- "$1" "$2" $(/usr/km/presets pos "$2")

@@ -51,6 +51,11 @@ log "ppsapp arrêté"
 $C/kmhi -d -w >> /tmp/kmhi.log 2>&1 &
 H=$!
 $C/kmhi -n $(cat $C/ntp 2>/dev/null) >> $L 2>&1   # heure (passerelle par défaut) : sans elle, la caméra se croit en 2015
+# journal des réveils, gardé en flash (une ligne par réveil, deux fichiers de 16 Ko au plus) : heure,
+# uptime, infos de démarrage de la puce (cause, horloge_puce = secondes depuis son démarrage), /tmp/km/puce
+( i=0; while [ $i -lt 6 ] && [ ! -r /tmp/km/bootinfo ]; do sleep 1; i=$((i + 1)); done
+  J=$C/journal; [ -r $J ] && set -- $(ls -l $J) && [ "${5:-0}" -gt 16384 ] && mv $J $C/journal.1
+  echo "$(date '+%F %T') up=$(cat /proc/uptime) $(cat /tmp/km/bootinfo 2>/dev/null) puce=$(cat /tmp/km/puce 2>/dev/null)" >> $J ) &
 # détecteur PIR de la puce (commande 16, {u32 1|0}, comme ppsapp) : sert au réveil et aux signaux
 # pendant le réveil ; autre identifiant netlink que kmhi -d pour recevoir la réponse
 pir_puce() { $C/kmhi -p 1101 16 $([ -e $C/sans_pir ] && echo 00000000 || echo 01000000) > /dev/null 2>&1 || log "PIR : commande refusée"; }
@@ -68,6 +73,9 @@ clignote() {   # clignote <n° de LED> <fois> : accusé d'un appui sur un bouton
 led_etat
 # vision nocturne : /tmp/km/nuit (1 ou 0), lu par kmimp (filtre IR, LED infrarouges, ISP noir et blanc) ;
 # en auto, selon la hauteur du soleil (comme km01) ; sans heure valable (avant 2025), jour
+# hauteur du soleil : kmsoleil (kmhi -e lit mal LAT et LON : atof renvoie 0, flottants logiciels contre
+# uClibc en flottants matériels ; corrigé le 21/12/2026), kmhi -e s'il manque. Sortie « NUIT HAUTEUR »
+soleil_calc() { if [ -x $C/kmsoleil ]; then $C/kmsoleil "$@"; else $C/kmhi -e "$@"; fi; }
 nuit_calcul() {
   MODE=$(cat $C/ir 2>/dev/null); N=0
   case "$MODE" in
@@ -75,7 +83,7 @@ nuit_calcul() {
     arret) ;;
     *) MODE=auto
        if [ -r $C/lieu.conf ] && [ "$(date +%Y)" -ge 2025 ]; then
-         . $C/lieu.conf; set -- $($C/kmhi -e "$LAT" "$LON" "${SEUIL:--2}"); N=${1:-0}
+         . $C/lieu.conf; set -- $(soleil_calc "$LAT" "$LON" "${SEUIL:--2}"); N=${1:-0}
        fi ;;
   esac
   mkdir -p /tmp/km; echo $N > /tmp/km/nuit.n; mv /tmp/km/nuit.n /tmp/km/nuit
@@ -99,7 +107,7 @@ economie() { batterie; [ "$VOLT" -gt 0 ] && [ "$VOLT" -lt 3650 ] && ! en_charge;
 hauteur_soleil() {   # SOLH : hauteur du soleil (degrés entiers) ; MONTE=1 avant midi solaire (soleil qui monte)
   SOLH=-90; MONTE=1
   if [ -r $C/lieu.conf ] && [ "$(date +%Y)" -ge 2025 ]; then
-    . $C/lieu.conf; set -- $($C/kmhi -e "$LAT" "$LON"); SOLH=${2%.*}; case "$SOLH" in ''|-) SOLH=0 ;; esac
+    . $C/lieu.conf; set -- $(soleil_calc "$LAT" "$LON"); SOLH=${2%.*}; case "$SOLH" in ''|-) SOLH=0 ;; esac
     # midi solaire ≈ 12 h UTC - 4 min par degré de longitude est (à un quart d'heure près)
     LO=${LON%.*}; case "$LO" in ''|-) LO=0 ;; esac
     [ $(( $(date +%s) % 86400 )) -lt $(( 43200 - LO * 240 )) ] || MONTE=0
@@ -138,12 +146,12 @@ continu_ok() {
   economie && return 1
   hauteur_soleil
   # seuil du soleil : celui du matin quand il monte, celui du soir quand il descend
-  if [ $MONTE = 1 ]; then S=$(reglage soleil_eveil 10); else S=$(reglage soleil_veille 5); fi
+  if [ $MONTE = 1 ]; then SEUIL=$(reglage soleil_eveil 10); else SEUIL=$(reglage soleil_veille 5); fi
   if [ "$1" = entree ]; then
-    [ $PCT -ge $(reglage bat_eveil 90) ] && [ $SOLH -ge $S ]
+    [ $PCT -ge $(reglage bat_eveil 90) ] && [ $SOLH -ge $SEUIL ]
   else
     BV=$(reglage bat_veille 75); BE=$(reglage bat_eveil 90); [ $BV -gt $BE ] && BV=$BE
-    [ $PCT -ge $BV ] && [ $SOLH -ge $S ]
+    [ $PCT -ge $BV ] && [ $SOLH -ge $SEUIL ]
   fi
 }
 
@@ -383,6 +391,11 @@ surveille() {
 }
 sd_monter
 mkdir -p /tmp/km; rm -f /tmp/km/fin /tmp/km/releve
+# cause du réveil (bootinfo de kmhi). 128 seul : réveil de la puce sans détection ni demande, en
+# boucle quand la caméra est sur alimentation (charge) : pas de flux, état publié puis veille
+i=0; while [ $i -lt 6 ] && [ ! -r /tmp/km/bootinfo ]; do sleep 1; i=$((i + 1)); done
+RB=$(cat /tmp/km/bootinfo 2>/dev/null); RB=${RB#*'"reveil":'}; RB=${RB%%,*}; case "$RB" in ''|*[!0-9]*) RB=0 ;; esac
+SEUL128=0; [ "$RB" = 128 ] && SEUL128=1
 if [ $MQ = 1 ]; then
   ( while [ ! -e /tmp/km/fin ]; do surveille | pub pir; DEJA=1; sleep 2; done ) &
 else
@@ -402,18 +415,18 @@ if [ $MQ = 1 ]; then
       echo "$sujet$T" | pub "cmdx-$o"
     done
   ) &
-  S=$!
+  ABO=$!   # nom à part : continu_ok écrasait S avec le seuil du soleil ; à 0, « kill 0 » tuait tout le
+           # groupe, ce script compris, avant l'ordre de veille (boucles des 21 et 23/12/2026)
   sleep 2          # laisse arriver les commandes retenues (durée, maintenance, relevé) avant le flux
   duree
-  [ -e /tmp/km/releve ] || etat ON
+  [ -e /tmp/km/releve ] || [ $SEUL128 = 1 ] || etat ON
 fi
 
 # ---- flux ----------------------------------------------------------------------------------------
 E=$E_OSD
 # réveil de relevé (commande « releve » de HA, réveil à distance seul) : état publié, pas de flux
-RB=$(cat /tmp/km/bootinfo 2>/dev/null); RB=${RB#*'"reveil":'}; RB=${RB%%,*}; case "$RB" in ''|*[!0-9]*) RB=0 ;; esac
-if [ -e /tmp/km/releve ] && [ $((RB & 8)) != 0 ] && [ $((RB & 3)) = 0 ] && [ "$(cat /tmp/km/mouvement 2>/dev/null)" != ON ]; then
-  log "réveil de relevé : pas de flux"   # l'état (batterie, signal, dernier contact) part juste après
+if [ "$(cat /tmp/km/mouvement 2>/dev/null)" != ON ] && { [ $SEUL128 = 1 ] || { [ -e /tmp/km/releve ] && [ $((RB & 8)) != 0 ] && [ $((RB & 3)) = 0 ]; }; }; then
+  if [ $SEUL128 = 1 ]; then log "réveil 128 seul : pas de flux"; else log "réveil de relevé : pas de flux"; fi   # l'état (batterie, signal, dernier contact) part juste après
   sleep 5
 else
   [ -e /tmp/km/releve ] && { rm -f /tmp/km/releve; [ $MQ = 1 ] && etat ON; }   # PIR ou bouton : flux normal
@@ -431,13 +444,15 @@ done
 # éveil continu au soleil : flux sans fin tant que les conditions tiennent (relevées chaque minute),
 # une photo toutes les 10 min
 if continu_ok entree; then
-  [ -e /tmp/km/releve ] && [ $MQ = 1 ] && etat ON   # réveil de relevé : caméra Frigate allumée
+  { [ -e /tmp/km/releve ] || [ $SEUL128 = 1 ]; } && [ $MQ = 1 ] && etat ON   # réveil sans flux : caméra Frigate allumée
   log "éveil continu au soleil (batterie $PCT %, soleil $SOLH°)"
   echo ON > /tmp/km/continu; echo "$TOPIC/continu${T}ON" | pub continu
   N=0
   while continu_ok maintien; do
-    # tranches de 10 min : un clip par tranche sur la carte SD
-    [ -n "$(pid_de kmimp)" ] || LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t 600 -s $E -j /tmp/km/photo.jpg $(clip) >> $L 2>&1 &
+    # sans carte SD : flux sans fin (-t 0) ; avec : tranches d'un peu moins de 10 min (un clip par
+    # tranche), finies juste avant un contrôle, qui relance aussitôt (à 600 s, 1 min de trou à chaque fois)
+    if [ -n "$SD" ] && [ ! -e $C/sans_sd ]; then TR=590; else TR=0; fi
+    [ -n "$(pid_de kmimp)" ] || LD_LIBRARY_PATH=/app/lib $C/kmimp -r "$URL" -t $TR -s $E -j /tmp/km/photo.jpg $(clip) >> $L 2>&1 &
     sleep 60; N=$((N + 1)); [ $((N % 10)) = 0 ] && touch /tmp/km/photo_demande
   done
   P=$(pid_de kmimp); [ -n "$P" ] && kill $P; sleep 3
@@ -464,11 +479,16 @@ touch /tmp/km/fin   # arrête la surveillance (PIR, boutons)
 [ -n "$SD" ] && { sync; umount $SD; }
 sleep 2
 leds 0 0
-[ -n "$S" ] && kill $S 2>/dev/null
+[ -n "$ABO" ] && kill $ABO 2>/dev/null
 for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = kmpub ] && kill ${p#/proc/}; done
 sync
 # ordre de veille à la puce (commande 03, comme ppsapp) : sans lui, une coupure par simple arrêt du
 # battement est prise pour une panne et la puce rallume le SoC ~30 s plus tard, en boucle
 kill -USR1 $H
-sleep 5
+sleep 2
+# toujours allumée 2 s après l'ordre : la puce ne l'a pas pris (elle rallumera le SoC, cause 128) ;
+# noté dans le journal en flash avec les dernières lignes de kmhi (réponse de la puce)
+{ a=; b=; c=; while read -r l; do a=$b; b=$c; c=$l; done < /tmp/kmhi.log
+  echo "$(date '+%F %T') toujours allumée 2 s après l'ordre de veille | $a | $b | $c" >> $C/journal; sync; } 2>/dev/null
+sleep 3
 kill $H

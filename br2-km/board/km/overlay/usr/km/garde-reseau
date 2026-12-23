@@ -1,0 +1,84 @@
+#!/bin/sh
+# Garde du réseau (0.14.8). Le 20/12/2026, km01 s'est réveillée avec une adresse IP mais sans rien qui
+# passe (« No route to host » pendant 7 min, erreurs de la puce), s'est rendormie ainsi, et sa puce ne
+# s'est plus jamais réveillée (interrupteur). kmpower ne relance le Wi-Fi que sans adresse IP.
+# Ici, seulement quand la caméra A une adresse IP (sans adresse, kmpower relance déjà l'association
+# toutes les 60 s ; après un redémarrage, la puce peut mettre plus de 2 min à revenir) :
+#   - la caméra reste éveillée (hold/garde) jusqu'à la première réponse de la passerelle, 60 s au plus ;
+#   - sinon : nouvelle association par la puce (comme kmpower au réveil), 60 s d'attente ;
+#   - toujours rien : redémarrage complet (reboot -f), au plus une fois par 6 h (km_garde) ; sinon on
+#     laisse la caméra se rendormir normalement ;
+#   - pendant un long éveil (maintenance, éveil continu) : contrôle toutes les 60 s, même suite après
+#     deux échecs de suite.
+# Ce qui se passe est noté dans /tmp/km.log (donc dans le journal gardé) et dans $R/garde (résumé).
+R=${KM_RUN:-/var/run/km}; J=${KM_JFFS2:-/etc/jffs2}; K=${KM_DIR:-/usr/km}
+A=${KM_ATTENTE:-60}; ESSAI=${KM_ESSAI:-0}   # essais : attente raccourcie, ni association ni redémarrage
+log() { echo "[$(cut -d' ' -f1 /proc/uptime)] garde-réseau : $*" >> /tmp/km.log; }
+ok() {
+  [ -e $R/net ] || return 1
+  GW=$(cut -d' ' -f2 $R/net)
+  [ -n "$GW" ] || return 1
+  ping -c 1 -W 2 "$GW" >/dev/null 2>&1 || ping -c 1 -W 2 "$GW" >/dev/null 2>&1 || return 1
+  [ -e $J/km_garde_hs ] && rm -f $J/km_garde_hs
+  return 0
+}
+attendre() {   # attendre <s> : 0 dès que le réseau répond
+  a=0
+  while [ $a -lt $1 ]; do ok && return 0; sleep 5; a=$((a + 5)); done
+  ok
+}
+relancer() {   # relancer <motif>
+  touch $R/hold/garde
+  log "$1 : nouvelle association Wi-Fi"
+  echo "relance" > $R/garde
+  SSID=; PSK=; [ -r $K/wifi.conf ] && . $K/wifi.conf
+  if [ $ESSAI = 1 ]; then log "essai : association non lancée"
+  elif [ -r $K/cloud.conf ]; then kmpower wifi-puce "$SSID" "$PSK" >/dev/null 2>&1
+  else kmpower wifi "$SSID" "$PSK" >/dev/null 2>&1; fi
+  if attendre $A; then
+    log "réseau revenu après la nouvelle association"
+    echo "relance_ok" > $R/garde
+    rm -f $R/hold/garde
+    return 0
+  fi
+  # redémarrage complet, au plus une fois par 6 h (km_garde : heure du dernier) ; sans heure valable,
+  # une seule fois tant que le réseau n'est pas revenu (km_garde_hs, effacée au retour du réseau)
+  t=$(date +%s); d=$(cat $J/km_garde 2>/dev/null || echo 0)
+  case "$d" in ''|*[!0-9]*) d=0 ;; esac
+  PERMIS=0
+  if [ "$(date +%Y)" -ge 2025 ]; then [ $t -ge $((d + 21600)) ] && PERMIS=1
+  else [ -e $J/km_garde_hs ] || PERMIS=1; fi
+  [ "$(cat $R/eco 2>/dev/null)" = 1 ] && PERMIS=0
+  if [ $PERMIS = 1 ]; then
+    log "toujours sans réseau : redémarrage complet"
+    echo "redemarrage" > $R/garde
+    if [ "$(date +%Y)" -ge 2025 ]; then echo $t > $J/km_garde.n && mv -f $J/km_garde.n $J/km_garde
+    else touch $J/km_garde_hs; fi
+    KM_RUN=$R KM_JFFS2=$J $K/journal fin redemarrage
+    sync
+    [ $ESSAI = 1 ] && { log "essai : redémarrage non lancé"; rm -f $R/hold/garde; return 2; }
+    reboot -f
+    sleep 30
+  fi
+  log "toujours sans réseau, redémarrage déjà fait il y a moins de 6 h (ou mode économie) : veille normale"
+  echo "abandon" > $R/garde
+  rm -f $R/hold/garde
+  return 1
+}
+
+touch $R/hold/garde
+if attendre $A; then
+  rm -f $R/hold/garde
+elif [ ! -e $R/net ]; then
+  log "pas d'adresse IP après $A s : kmpower relance lui-même l'association"
+  rm -f $R/hold/garde
+else
+  relancer "adresse IP mais passerelle muette $A s après le réveil"
+fi
+# long éveil : contrôle toutes les 60 s (seulement avec une adresse IP)
+e=0
+while sleep $A; do
+  if ok || [ ! -e $R/net ]; then e=0; continue; fi
+  e=$((e + 1))
+  [ $e -ge 2 ] && { relancer "passerelle muette pendant l'éveil"; e=0; }
+done

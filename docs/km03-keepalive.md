@@ -97,7 +97,16 @@ voit en veille (`etat 3`) ; le réveil par kmcloud marche ensuite (vérifié le 
 **L'ordre de veille est indispensable.** Arrêter seulement le battement coupe bien l'alimentation, mais
 la puce prend cela pour une panne et rallume le T31 une trentaine de secondes plus tard : relevé le
 16/12/2026, km03 rallumée toutes les 100 s (60 s de flux à chaque fois), sans aucune demande de
-kmcloud. Avec l'ordre de veille en fin de `local.sh`, plus aucun réveil spontané.
+kmcloud. Avec l'ordre de veille en fin de `local.sh`, plus aucun réveil spontané ce jour-là.
+
+**Boucles des 21 et 23/12/2026 : l'ordre ne partait plus.** `local.sh` gardait dans `S` le PID de l'abonnement
+MQTT, et `continu_ok` y écrivait le seuil du soleil. Avec `soleil_eveil` à 0 et le soleil qui remonte (dès le
+milieu de la nuit solaire, vers 1 h), la fin du script faisait `kill 0` : tout le groupe de processus mourait,
+`local.sh` et `kmhi` compris, avant l'ordre de veille. Signature : connexions MQTT et SSH fermées à la même
+milliseconde, rallumage du T31 ~32 s plus tard avec la cause du réveil précédent (8 ou 128), et jamais la note
+« toujours allumée 2 s après l'ordre ». Corrigé en séparant les deux variables (`ABO`, `SEUIL`).
+Essais du 23/12 : ordre envoyé à la main, 10 veilles sur 10 tenues, en trame de type 01 comme 06 (le type ne
+compte pas) ; script corrigé, 3 sur 3. N'explique pas les réveils où la puce redémarre (`horloge_puce` ≈ 9 s).
 
 ## À trouver
 

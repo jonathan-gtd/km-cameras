@@ -4,7 +4,8 @@
 #   presets pos <nom>       affiche « <pas_h> <pas_v> » (rien si inconnue)
 #   presets sauver <nom>    mémorise la position actuelle sous ce nom (remplace la précédente)
 #   presets suppr <nom>     supprime la position
-#   presets ha              (re)publie les listes de Home Assistant (aller à / supprimer)
+#   presets ha              (re)publie les listes de Home Assistant (aller à / supprimer / démarrage)
+# Position au démarrage : POSITION_DEMARRAGE de km_reglages (« — » ou vide : aucune), rejointe à chaque réveil.
 PATH=/usr/bin:/usr/sbin:/bin:/sbin
 F=/etc/jffs2/km_presets
 touch $F
@@ -20,6 +21,7 @@ case "$1" in
     echo "$1 $2 $nom" >> $F.n && mv $F.n $F
     exec "$0" ha ;;
   suppr)
+    [ -n "$nom" ] && [ "$(/usr/km/reglages get POSITION_DEMARRAGE)" = "$nom" ] && /usr/km/reglages set POSITION_DEMARRAGE "—"
     awk -v n="$nom" '{ l = $0; $1 = ""; $2 = ""; sub(/^  /, ""); if ($0 != n) print l }' $F > $F.n && mv $F.n $F
     exec "$0" ha ;;
   ha)
@@ -37,5 +39,7 @@ case "$1" in
       p homeassistant/select/${TOPIC}_preset_suppr/config ''
     fi
     p "$TOPIC/preset_suppr" "—"
+    p homeassistant/select/${TOPIC}_preset_demarrage/config '{"name":"Position au démarrage","unique_id":"'$TOPIC'_preset_demarrage","command_topic":"'$TOPIC'/preset_demarrage/set","state_topic":"'$TOPIC'/preset_demarrage","options":["—","Centre"'"$O"'],"retain":true,"entity_category":"config","icon":"mdi:home-map-marker",'"$D"'}'
+    PD=$(/usr/km/reglages get POSITION_DEMARRAGE); p "$TOPIC/preset_demarrage" "${PD:-—}"
     kmpub -l -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-presets" -q 1 -r < $L ;;
 esac

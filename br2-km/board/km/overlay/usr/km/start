@@ -18,6 +18,9 @@ echo $MODELE > /var/run/km/modele
 echo "km : modèle $MODELE"
 if [ $MODELE = km02 ]; then
   export KM_MOTEUR_COURSE="${KM_MOTEUR_COURSE:-3100,1400}"   # demi-pas, relevés de visu le 14/12
+  # bobines dans l'ordre inverse de celui du DTB (2,3,11,6 ; 7,8,4,5) : sinon gauche/droite et
+  # haut/bas sont inversés par rapport à la KM01 (vérifié sur photos le 21/12/2026)
+  export KM_MOTEUR_GPIO="${KM_MOTEUR_GPIO:-6,11,3,2;5,4,8,7}"
   grep -q " $J " /proc/mounts || mount -t jffs2 /dev/mtdblock9 $J || echo "km : $J non monté"
 else
   grep -q " $J " /proc/mounts || mount -t jffs2 /dev/mtdblock8 $J || echo "km : $J non monté"
@@ -89,6 +92,10 @@ if [ -e $J/km_dev ]; then touch /var/run/km/hold/dev; MAX=86400; fi
     [ $e = 1 ] && [ "$(cat /var/run/km/flux 2>/dev/null)" = ON ] && continue   # flux déjà parti (PIR) : garder le rouge
     echo "led del $e" > /var/run/km/power.cmd; usleep 300000
   done ) &
+
+# Garde du réseau (0.14.8) : vérifie que la passerelle répond ; sinon nouvelle association, puis
+# redémarrage complet (au plus une fois par 6 h) plutôt que de se rendormir sans réseau
+$K/garde-reseau >/dev/null 2>&1 &
 
 # Réveil à distance : identité kp2p de la caméra ($K/cloud.conf, hors dépôt) ; la puce tient alors
 # la connexion de maintien vers kmcloud (DNS *.dvr163.com réécrit vers le NUC pour cette caméra)

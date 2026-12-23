@@ -2,6 +2,7 @@
 # Écrit la partition APP2 de km02 (/dev/mtdblock8, 10232K) par SSH, sans pince : seuls les blocs de
 # 4 Ko différents de l'image (build_app2_km02.py) sont envoyés, écrits, relus et comparés.
 # Usage : maj-app2-km02.sh <app2.bin> <hôte> [--ecrire]   (simulation sans « --ecrire »)
+#         KM_CLE=<clé SSH, chemin sans espace> (~/.ssh/km01_ed25519 par défaut).
 #         KM_SSH_PORT=2223 pour passer par le tunnel (hôte 192.168.2.2).
 # La caméra doit tourner sur notre firmware (carte SD ou flash) : la racine est déjà en mémoire,
 # réécrire APP2 ne la dérange pas ; la nouvelle APP2 n'est lue qu'au redémarrage suivant.
@@ -11,7 +12,7 @@ set -eu
 IMG=$1; H=$2; MODE=${3:-}
 LEN=$((10232 * 1024)); MTD=/dev/mtdblock8
 [ "$(stat -c%s "$IMG")" -eq "$LEN" ] || { echo "$IMG : taille différente de APP2 ($LEN)"; exit 1; }
-S="ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i $HOME/.ssh/km01_ed25519 -p ${KM_SSH_PORT:-22} root@$H"
+S="ssh -n -o BatchMode=yes -o ConnectTimeout=8 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -i ${KM_CLE:-$HOME/.ssh/km01_ed25519} -p ${KM_SSH_PORT:-22} root@$H"
 SI=$(echo "$S" | sed 's/^ssh -n /ssh /')
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 

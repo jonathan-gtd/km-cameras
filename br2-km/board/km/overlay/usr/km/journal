@@ -1,0 +1,31 @@
+#!/bin/sh
+# Journal des réveils, gardé dans la partition de configuration (0.14.8).
+#   journal fin <motif>   avant la veille (event sleep/poweroff) ou un redémarrage (garde-reseau) :
+#     - /etc/jffs2/km.log ← fin du journal de cet éveil (16 Ko) ; les deux précédents passent en
+#       km.log.1 et km.log.2 (trois éveils complets) ;
+#     - une ligne de résumé ajoutée à /etc/jffs2/km-reveils (32 Ko, puis km-reveils.1).
+#   journal              affiche les résumés (le plus récent en dernier).
+R=${KM_RUN:-/var/run/km}; J=${KM_JFFS2:-/etc/jffs2}; L=${KM_LOG:-/tmp/km.log}; F=$J/km-reveils
+
+M=${2:-?}
+if [ "$1" != fin ]; then
+  cat $F.1 $F 2>/dev/null
+  exit 0
+fi
+
+# trois éveils complets
+[ -e $J/km.log.1 ] && mv -f $J/km.log.1 $J/km.log.2
+[ -e $J/km.log ] && mv -f $J/km.log $J/km.log.1
+tail -c 16384 $L > $J/km.log.new 2>/dev/null && mv -f $J/km.log.new $J/km.log
+
+# résumé : heure, durée de l'éveil, cause, batterie, signal, réseau, erreurs vues, fin
+v() { cat $R/$1 2>/dev/null | head -n 1; }
+n() { c=$(grep -c "$1" $L 2>/dev/null); echo "${c:-0}"; }
+set -- $(v power); P="$1 $2"
+RES=non; [ -e $R/net ] && RES="$(cut -d' ' -f1 $R/net)"
+D=$(cut -d. -f1 /proc/uptime)
+echo "$(date '+%F %T') eveil=${D}s cause=$(v reason | tr ' ' :) ${P:-batterie=?} rssi=$(v wifi_rssi) reseau=$RES" \
+  "sans_route=$(n 'No route to host') err_puce=$(n 'M40BLOG.*ERROR') garde=$(v garde | tr ' ' _) fin=$M" >> $F
+set -- $(ls -l $F 2>/dev/null)
+[ "${5:-0}" -gt 32768 ] && mv -f $F $F.1
+exit 0

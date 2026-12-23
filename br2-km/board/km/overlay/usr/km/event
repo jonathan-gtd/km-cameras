@@ -5,11 +5,11 @@
 EV="$1"; ARGS="$2"
 R=/var/run/km
 
-# Avant la veille : garde la fin du journal dans la partition de configuration
+# Avant la veille : garde la fin du journal dans la partition de configuration (voir /usr/km/journal)
 if [ "$EV" = sleep ] || [ "$EV" = poweroff ]; then
   [ "$(cat $R/flux 2>/dev/null)" = ON ] && /usr/km/flux off
   /usr/km/sd liberer
-  tail -c 16384 /tmp/km.log > /etc/jffs2/km.log.new 2>/dev/null && mv /etc/jffs2/km.log.new /etc/jffs2/km.log
+  /usr/km/journal fin "$EV"      # trois éveils complets et une ligne de résumé (0.14.8)
   sync
 fi
 
@@ -42,12 +42,20 @@ CLIP_SEC=$(cat /etc/jffs2/km_clip 2>/dev/null || echo 60)   # enregistrement apr
 case "$EV $ARGS" in "wake reason=Rmt "*) /usr/km/live >/dev/null 2>&1 & ;; esac
 
 # Position des moteurs plus sûre (batterie rebranchée, mouvement coupé, jamais calibrée) : calibrage
-# puis retour à la position voulue, en arrière-plan (ptz garde la caméra éveillée pendant ce temps)
+# puis retour à la position voulue, en arrière-plan (ptz garde la caméra éveillée pendant ce temps) ;
+# sinon, retour à la position au démarrage (POSITION_DEMARRAGE) si les moteurs n'y sont pas
 if [ "$EV" = wake ]; then
   RECAL=0
   case "$ARGS" in "reason=PowerUp "*) RECAL=1 ;; esac
   case "$(kmmotor cal)" in a_refaire|jamais) RECAL=1 ;; esac
-  [ $RECAL = 1 ] && /usr/km/ptz "$TOPIC/ptz" recaler >/dev/null 2>&1 &
+  if [ $RECAL = 1 ]; then
+    /usr/km/ptz "$TOPIC/ptz" recaler >/dev/null 2>&1 &
+  elif [ -n "$POSITION_DEMARRAGE" ] && [ "$POSITION_DEMARRAGE" != "—" ]; then
+    # position au démarrage (choisie dans HA) : y retourner si on a déplacé la caméra au réveil précédent
+    PD=$(/usr/km/presets pos "$POSITION_DEMARRAGE")
+    [ -n "$PD" ] && [ "$PD" != "$(cat /etc/jffs2/km_ptz 2>/dev/null)" ] &&
+      /usr/km/ptz "$TOPIC/preset" "$POSITION_DEMARRAGE" >/dev/null 2>&1 &
+  fi
 fi
 
 case "$EV" in

@@ -8,6 +8,7 @@
 #   ptz gauche|droite|haut|bas|centre|calibrer ; pan -100…100 (%, gauche → droite) ;
 #   tilt 0…100 (%, droit devant → vers le bas). Après un mouvement : photo et positions.
 #   preset <nom> (aller à) ; preset_nom <nom> (mémoriser ici) ; preset_suppr <nom>
+#   preset_demarrage <nom>|— (position rejointe à chaque réveil)
 #   clip_duree <s> (enregistrement après la dernière détection) ; son ON|OFF (micro des clips)
 #   sd ON|OFF (copie des clips sur la carte SD) ; soleil ON|OFF ; bat_eveil, bat_veille (%),
 #   soleil_eveil, soleil_veille (degrés) ; ntp <serveur> ; osd ON|OFF (horodatage incrusté)
@@ -50,6 +51,9 @@ case "$o" in
     [ -e $R/net ] && [ -n "$HOST" ] &&
       kmpub -h "$HOST" -p "$PORT" -u "$USER" -P "$PASS" -i "$TOPIC-cmdp" -t "$TOPIC/preset_nom" -m "" -r ;;
   preset_suppr) /usr/km/presets suppr "$val" ;;
+  preset_demarrage)
+    [ "$val" = "—" ] || [ -n "$(/usr/km/presets pos "$val")" ] || exit 2
+    /usr/km/reglages set POSITION_DEMARRAGE "$val"; /usr/km/presets ha ;;
   clip_duree)
     case "$val" in ''|*[!0-9]*) exit 2 ;; esac
     [ "$val" -lt 10 ] && val=10; [ "$val" -gt 300 ] && val=300

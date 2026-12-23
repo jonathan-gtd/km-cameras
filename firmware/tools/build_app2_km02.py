@@ -51,16 +51,18 @@ else
     exec /etc/init.d/km
 fi
 '''
+# Meme longueur que le lanceur de la 0.14.6 : rien n'est decale, quelques blocs de flash seulement changent.
 LANCEUR = b'''#!/bin/sh
-# km02 : firmware libre depuis la flash (APP2, /kmusr/usr), comme run.sh depuis la carte : /kmusr/usr
-# monte sur /usr (celle d'origine reste sous /mnt/usr-origine) avec les modules du noyau de km02,
-# puis /usr/km/start ; le journal est recopie sur la console serie (rcS reste ici, comme avec la carte).
+# km02 : firmware libre depuis la flash (/kmusr/usr) monte sur /usr (origine : /mnt/usr-origine) ;
+# modules : sous-montage a refaire, sinon /usr/modules est vide (ni micro ni sirene).
+#-------------------------------------------------------------------
 mount --bind /usr/modules /kmusr/usr/modules
 mkdir -p /mnt/usr-origine && mount --bind /usr /mnt/usr-origine
 mount --bind /kmusr/usr /usr
+mount --bind /mnt/usr-origine/modules /usr/modules
 echo "=== km02 : firmware $(cat /usr/km/version) depuis la flash ===" > /dev/ttySAK0
 rm -f /tmp/km.log
-/usr/km/start > /tmp/km.log 2>&1 < /dev/null &
+/usr/km/start >> /tmp/km.log 2>&1 < /dev/null &
 exec /usr/bin/tail -f /tmp/km.log > /dev/ttySAK0 2>&1
 '''
 
